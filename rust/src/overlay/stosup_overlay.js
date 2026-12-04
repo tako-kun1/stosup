@@ -720,6 +720,161 @@
     return `${proto}//${location.host}/ws?channel=${encodeURIComponent(channel)}${preview}`;
   }
 
+  /**
+   * 多重接続防止・指数バックオフ再接続・ハートビート監視を備えた共通 WebSocket 接続マネージャ
+   * 半開き接続や送信詰まりを検知してソフト再起動なしで自動復旧する
+   */
+  function connectWebSocket(channel, onMessage) {
+    let ws = null;
+    let reconnectTimer = null;
+    let watchdogTimer = null;
+    let disposed = false;
+    let retryDelayMs = 800;
+    let lastMessageAt = Date.now();
+    const STALE_TIMEOUT_MS = 45000;
+    const WATCHDOG_CHECK_MS = 10000;
+
+    function clearTimers() {
+      if (reconnectTimer !== null) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      if (watchdogTimer !== null) {
+        clearInterval(watchdogTimer);
+        watchdogTimer = null;
+      }
+    }
+
+    function scheduleReconnect() {
+      if (disposed || reconnectTimer !== null) return;
+      const delay = retryDelayMs;
+      retryDelayMs = Math.min(5000, Math.round(retryDelayMs * 1.5));
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        openSocket();
+      }, delay);
+    }
+
+    function startWatchdog(activeWs) {
+      if (watchdogTimer !== null) {
+        clearInterval(watchdogTimer);
+      }
+      lastMessageAt = Date.now();
+      watchdogTimer = setInterval(() => {
+        if (disposed || ws !== activeWs) return;
+        if (activeWs.readyState !== WebSocket.OPEN) return;
+        if (Date.now() - lastMessageAt > STALE_TIMEOUT_MS) {
+          try {
+            activeWs.close();
+          } catch (_) {}
+        }
+      }, WATCHDOG_CHECK_MS);
+    }
+
+    function openSocket() {
+      if (disposed) return;
+      if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+        return;
+      }
+      if (reconnectTimer !== null) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      let nextWs;
+      try {
+        nextWs = new WebSocket(buildWsUrl(channel));
+      } catch (e) {
+        console.error('[StosupOverlay] WebSocket init error:', e);
+        scheduleReconnect();
+        return;
+      }
+      ws = nextWs;
+
+      nextWs.onopen = () => {
+        if (ws !== nextWs) return;
+        retryDelayMs = 800;
+        startWatchdog(nextWs);
+      };
+
+      nextWs.onmessage = (ev) => {
+        if (ws !== nextWs) return;
+        lastMessageAt = Date.now();
+        try {
+          const data = JSON.parse(ev.data);
+          if (data && data.type === 'heartbeat') {
+            if (nextWs.readyState === WebSocket.OPEN) {
+              try {
+                nextWs.send('{"type":"pong"}');
+              } catch (_) {}
+            }
+            return;
+          }
+          if (typeof onMessage === 'function') {
+            onMessage(data);
+          }
+        } catch (e) {
+          console.error(e);
+        }
+      };
+
+      nextWs.onclose = () => {
+        if (ws !== nextWs) return;
+        if (watchdogTimer !== null) {
+          clearInterval(watchdogTimer);
+          watchdogTimer = null;
+        }
+        ws = null;
+        scheduleReconnect();
+      };
+
+      nextWs.onerror = () => {
+        if (ws !== nextWs) return;
+        try {
+          nextWs.close();
+        } catch (_) {}
+      };
+    }
+
+    const onWake = () => {
+      if (disposed) return;
+      if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
+        retryDelayMs = 800;
+        openSocket();
+      }
+    };
+
+    const onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        onWake();
+      }
+    };
+
+    const onCleanup = () => {
+      disposed = true;
+      clearTimers();
+      global.removeEventListener('online', onWake);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
+      global.removeEventListener('pagehide', onCleanup);
+      if (ws) {
+        try {
+          ws.close();
+        } catch (_) {}
+        ws = null;
+      }
+    };
+
+    global.addEventListener('online', onWake);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
+    global.addEventListener('pagehide', onCleanup);
+
+    openSocket();
+    return { close: onCleanup, reconnect: onWake };
+  }
+
   function fallbackAvatar(name) {
     // 絵文字（サロゲートペア）でも URIError を起こさないようコードポイント単位で先頭 1 文字を抽出し XML エスケープ
     const raw = String(name || '').trim() || '?';
@@ -754,5 +909,6 @@
     fallbackAvatar,
     isPreviewMode,
     buildWsUrl,
+    connectWebSocket,
   };
 })(window);

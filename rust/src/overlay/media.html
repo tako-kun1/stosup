@@ -1500,32 +1500,37 @@
     }
   }
 
+  function handleWsMessage(data) {
+    if (data.type === 'snapshot') {
+      if (data.mods) syncInstalledMods(data.mods, data.mods_revision);
+      config = Object.assign(config, data.config || {});
+      if (data.media_config) mediaConfig = data.media_config;
+      if (typeof data.media_enabled === 'boolean') enabled = data.media_enabled;
+      applyDesign();
+    } else if (data.type === 'mods_updated') {
+      syncInstalledMods(data.mods, data.revision);
+      applyDesign();
+    } else if (data.type === 'media_trigger') {
+      handleTrigger(data.trigger);
+    } else if (data.type === 'media_config') {
+      if (data.media_config) mediaConfig = data.media_config;
+      if (typeof data.enabled === 'boolean') enabled = data.enabled;
+    } else if (data.type === 'clear_media') {
+      clearAllPlayback();
+    } else if (data.type === 'config_updated') {
+      config = Object.assign(config, data.config || {});
+      applyDesign();
+    }
+  }
+
   function connect() {
+    if (typeof window.StosupOverlay.connectWebSocket === 'function') {
+      window.StosupOverlay.connectWebSocket('media', handleWsMessage);
+      return;
+    }
     const ws = new WebSocket(window.StosupOverlay.buildWsUrl('media'));
     ws.onmessage = (ev) => {
-      try {
-        const data = JSON.parse(ev.data);
-        if (data.type === 'snapshot') {
-          if (data.mods) syncInstalledMods(data.mods, data.mods_revision);
-          config = Object.assign(config, data.config || {});
-          if (data.media_config) mediaConfig = data.media_config;
-          if (typeof data.media_enabled === 'boolean') enabled = data.media_enabled;
-          applyDesign();
-        } else if (data.type === 'mods_updated') {
-          syncInstalledMods(data.mods, data.revision);
-          applyDesign();
-        } else if (data.type === 'media_trigger') {
-          handleTrigger(data.trigger);
-        } else if (data.type === 'media_config') {
-          if (data.media_config) mediaConfig = data.media_config;
-          if (typeof data.enabled === 'boolean') enabled = data.enabled;
-        } else if (data.type === 'clear_media') {
-          clearAllPlayback();
-        } else if (data.type === 'config_updated') {
-          config = Object.assign(config, data.config || {});
-          applyDesign();
-        }
-      } catch (e) { console.error(e); }
+      try { handleWsMessage(JSON.parse(ev.data)); } catch (e) { console.error(e); }
     };
     ws.onclose = () => setTimeout(connect, 2000);
     ws.onerror = () => ws.close();

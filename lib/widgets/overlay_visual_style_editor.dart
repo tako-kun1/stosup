@@ -439,7 +439,7 @@ class _OverlayVisualStyleEditorState extends State<OverlayVisualStyleEditor> {
               ],
             ),
             const SizedBox(height: 8),
-            _buildLivePreviewStage(s),
+            RepaintBoundary(child: _buildLivePreviewStage(s)),
             const SizedBox(height: 12),
 
             // ワンクリック・スタイルレシピ
@@ -542,7 +542,6 @@ class _OverlayVisualStyleEditorState extends State<OverlayVisualStyleEditor> {
                             ? s.fontWeight
                             : 0;
                         return DropdownButtonFormField<int>(
-                          key: ValueKey('fw_$fwVal'),
                           isExpanded: true,
                           initialValue: fwVal,
                           decoration: const InputDecoration(
@@ -951,7 +950,6 @@ class _OverlayVisualStyleEditorState extends State<OverlayVisualStyleEditor> {
                             ? s.cardShadow
                             : 'inherit';
                         return DropdownButtonFormField<String>(
-                          key: ValueKey('shadow_$shadowVal'),
                           isExpanded: true,
                           initialValue: shadowVal,
                           decoration: const InputDecoration(
@@ -984,7 +982,6 @@ class _OverlayVisualStyleEditorState extends State<OverlayVisualStyleEditor> {
                             ? s.paddingScale
                             : 'inherit';
                         return DropdownButtonFormField<String>(
-                          key: ValueKey('pad_$padVal'),
                           isExpanded: true,
                           initialValue: padVal,
                           decoration: const InputDecoration(
@@ -1020,7 +1017,6 @@ class _OverlayVisualStyleEditorState extends State<OverlayVisualStyleEditor> {
                             ? s.entranceAnimation
                             : 'inherit';
                         return DropdownButtonFormField<String>(
-                          key: ValueKey('anim_$animVal'),
                           isExpanded: true,
                           initialValue: animVal,
                           decoration: const InputDecoration(
@@ -1387,7 +1383,7 @@ class _OverlayVisualStyleEditorState extends State<OverlayVisualStyleEditor> {
           text,
           style: baseStyle.copyWith(
             color: null,
-            shadows: null,
+            shadows: const [],
             foreground: Paint()
               ..style = PaintingStyle.stroke
               ..strokeWidth = totalW
@@ -1404,7 +1400,7 @@ class _OverlayVisualStyleEditorState extends State<OverlayVisualStyleEditor> {
           text,
           style: baseStyle.copyWith(
             color: null,
-            shadows: null,
+            shadows: const [],
             foreground: Paint()
               ..style = PaintingStyle.stroke
               ..strokeWidth = s.strokeWidth * 2.0

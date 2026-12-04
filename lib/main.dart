@@ -187,24 +187,26 @@ class _StosupShellState extends State<StosupShell> {
     if (level == 'success') accent = p.success;
     if (level == 'warning' || level == 'warn') accent = p.warning;
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Row(
-          children: [
-            Container(
-              width: 3,
-              height: 18,
-              decoration: BoxDecoration(
-                color: accent,
-                borderRadius: BorderRadius.circular(2),
+    ScaffoldMessenger.of(context)
+      ..clearSnackBars()
+      ..showSnackBar(
+        SnackBar(
+          content: Row(
+            children: [
+              Container(
+                width: 3,
+                height: 18,
+                decoration: BoxDecoration(
+                  color: accent,
+                  borderRadius: BorderRadius.circular(2),
+                ),
               ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(child: Text(message)),
-          ],
+              const SizedBox(width: 10),
+              Expanded(child: Text(message)),
+            ],
+          ),
         ),
-      ),
-    );
+      );
   }
 
   StosupTopic _topicForIndex(int idx) {

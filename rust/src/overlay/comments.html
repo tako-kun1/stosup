@@ -400,37 +400,44 @@
     }
   }
 
+  function handleWsMessage(data) {
+    if (data.type === 'snapshot') {
+      if (data.mods && typeof window.StosupOverlay.syncMods === 'function') window.StosupOverlay.syncMods(data.mods, data.mods_revision);
+      config = Object.assign(config, data.config || {});
+      comments = data.comments || [];
+      applyConfig();
+      renderAll();
+    } else if (data.type === 'mods_updated') {
+      if (typeof window.StosupOverlay.syncMods === 'function') window.StosupOverlay.syncMods(data.mods, data.revision);
+      applyConfig();
+    } else if (data.type === 'comment') {
+      if (data.comment) appendComment(data.comment);
+    } else if (data.type === 'config_updated') {
+      const prevShowIcons = config.show_icons;
+      const prevShowTs = config.show_timestamps;
+      const prevMaxItems = config.comment_max_items;
+      config = Object.assign(config, data.config || {});
+      applyConfig();
+      // DOM 構造が変わる設定（アイコン/時刻/最大件数）が変化した時だけ再構築し、CSS 調整時の全DOM破棄・ちらつきを防止
+      if (
+        config.show_icons !== prevShowIcons ||
+        config.show_timestamps !== prevShowTs ||
+        config.comment_max_items !== prevMaxItems
+      ) {
+        renderAll();
+      }
+    }
+  }
+
   function connect() {
+    if (typeof window.StosupOverlay.connectWebSocket === 'function') {
+      window.StosupOverlay.connectWebSocket('comments', handleWsMessage);
+      return;
+    }
     const ws = new WebSocket(window.StosupOverlay.buildWsUrl('comments'));
     ws.onmessage = (ev) => {
       try {
-        const data = JSON.parse(ev.data);
-        if (data.type === 'snapshot') {
-          if (data.mods && typeof window.StosupOverlay.syncMods === 'function') window.StosupOverlay.syncMods(data.mods, data.mods_revision);
-          config = Object.assign(config, data.config || {});
-          comments = data.comments || [];
-          applyConfig();
-          renderAll();
-        } else if (data.type === 'mods_updated') {
-          if (typeof window.StosupOverlay.syncMods === 'function') window.StosupOverlay.syncMods(data.mods, data.revision);
-          applyConfig();
-        } else if (data.type === 'comment') {
-          if (data.comment) appendComment(data.comment);
-        } else if (data.type === 'config_updated') {
-          const prevShowIcons = config.show_icons;
-          const prevShowTs = config.show_timestamps;
-          const prevMaxItems = config.comment_max_items;
-          config = Object.assign(config, data.config || {});
-          applyConfig();
-          // DOM 構造が変わる設定（アイコン/時刻/最大件数）が変化した時だけ再構築し、CSS 調整時の全DOM破棄・ちらつきを防止
-          if (
-            config.show_icons !== prevShowIcons ||
-            config.show_timestamps !== prevShowTs ||
-            config.comment_max_items !== prevMaxItems
-          ) {
-            renderAll();
-          }
-        }
+        handleWsMessage(JSON.parse(ev.data));
       } catch (e) {
         console.error(e);
       }

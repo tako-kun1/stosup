@@ -61,6 +61,7 @@ pub struct AppRuntime {
     pub obs_pulse_semaphore: Arc<Semaphore>,
     pub overlay_state: Arc<OverlaySharedState>,
     pub overlay_server: Mutex<Option<OverlayServerHandle>>,
+    pub overlay_config_lock: Mutex<()>,
     pub remote_config: RwLock<RemoteAccessConfig>,
     pub feature_flags: RwLock<FeatureFlags>,
     pub connection_state: RwLock<ConnectionStateDto>,
@@ -235,6 +236,7 @@ pub async fn initialize_runtime(after_update: bool) -> Result<Arc<AppRuntime>> {
         obs_pulse_semaphore: Arc::new(Semaphore::new(32)),
         overlay_state,
         overlay_server: Mutex::new(server_handle),
+        overlay_config_lock: Mutex::new(()),
         remote_config: RwLock::new(remote_config),
         feature_flags: RwLock::new(feature_flags),
         connection_state: RwLock::new(ConnectionStateDto::default()),
@@ -996,7 +998,14 @@ impl AppRuntime {
         let mut port_changed_cfg: Option<OverlayConfig> = None;
         if new_flags.obs_overlay_enabled || allow_lan {
             let mut srv_guard = self.overlay_server.lock().await;
-            if srv_guard.is_none() {
+            let need_start = srv_guard
+                .as_ref()
+                .map(|h| !h.is_alive())
+                .unwrap_or(true);
+            if need_start {
+                if let Some(mut old) = srv_guard.take() {
+                    old.stop();
+                }
                 let mut cfg = self.overlay_state.config.read().await.clone();
                 let handle = match start_overlay_server_with_retry(
                     cfg.port,
@@ -1399,6 +1408,8 @@ impl AppRuntime {
     }
 
     pub async fn save_overlay_config_and_restart(&self, cfg: OverlayConfig) -> Result<OverlayConfig> {
+        // 高頻度のスタイル編集・保存要求を直列化し、サーバー状態・配信設定・DB・UIイベントの順序逆転を防ぐ
+        let _cfg_lock = self.overlay_config_lock.lock().await;
         let obs_enabled = self.feature_flags.read().await.obs_overlay_enabled;
         let allow_lan = self.remote_config.read().await.allow_lan_access;
 
@@ -1407,7 +1418,7 @@ impl AppRuntime {
             let mut srv_guard = self.overlay_server.lock().await;
             let need_restart = match srv_guard.as_ref() {
                 None => true,
-                Some(h) => h.port != cfg.port || h.allow_lan_access != allow_lan,
+                Some(h) => !h.is_alive() || h.port != cfg.port || h.allow_lan_access != allow_lan,
             };
             if need_restart {
                 let prev_binding = srv_guard.as_ref().map(|h| (h.port, h.allow_lan_access));
@@ -1464,8 +1475,8 @@ impl AppRuntime {
         let (running, port) = {
             let srv = self.overlay_server.lock().await;
             match srv.as_ref() {
-                Some(h) => (true, h.port),
-                None => (false, self.overlay_state.config.read().await.port),
+                Some(h) if h.is_alive() => (true, h.port),
+                _ => (false, self.overlay_state.config.read().await.port),
             }
         };
         // ipconfig 起動を含む LAN IP 検出をブロッキングプールへ逃がし、Tokio ワーカースレッドを占有しない
@@ -1509,7 +1520,7 @@ impl AppRuntime {
         } else {
             let need_restart = match srv_guard.as_ref() {
                 None => true,
-                Some(h) => h.allow_lan_access != cfg.allow_lan_access,
+                Some(h) => !h.is_alive() || h.allow_lan_access != cfg.allow_lan_access,
             };
             if need_restart {
                 if let Some(mut old) = srv_guard.take() {

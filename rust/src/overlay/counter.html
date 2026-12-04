@@ -296,26 +296,31 @@
     }
   }
 
+  function handleWsMessage(data) {
+    if (data.type === 'snapshot') {
+      if (data.mods && typeof window.StosupOverlay.syncMods === 'function') window.StosupOverlay.syncMods(data.mods, data.mods_revision);
+      config = Object.assign(config, data.config || {});
+      applyDesign();
+      render(data.counters);
+    } else if (data.type === 'mods_updated') {
+      if (typeof window.StosupOverlay.syncMods === 'function') window.StosupOverlay.syncMods(data.mods, data.revision);
+      applyDesign();
+    } else if (data.type === 'counters') {
+      render(data.counters);
+    } else if (data.type === 'config_updated') {
+      config = Object.assign(config, data.config || {});
+      applyDesign();
+    }
+  }
+
   function connect() {
+    if (typeof window.StosupOverlay.connectWebSocket === 'function') {
+      window.StosupOverlay.connectWebSocket('counter', handleWsMessage);
+      return;
+    }
     const ws = new WebSocket(window.StosupOverlay.buildWsUrl('counter'));
     ws.onmessage = (ev) => {
-      try {
-        const data = JSON.parse(ev.data);
-        if (data.type === 'snapshot') {
-          if (data.mods && typeof window.StosupOverlay.syncMods === 'function') window.StosupOverlay.syncMods(data.mods, data.mods_revision);
-          config = Object.assign(config, data.config || {});
-          applyDesign();
-          render(data.counters);
-        } else if (data.type === 'mods_updated') {
-          if (typeof window.StosupOverlay.syncMods === 'function') window.StosupOverlay.syncMods(data.mods, data.revision);
-          applyDesign();
-        } else if (data.type === 'counters') {
-          render(data.counters);
-        } else if (data.type === 'config_updated') {
-          config = Object.assign(config, data.config || {});
-          applyDesign();
-        }
-      } catch (e) { console.error(e); }
+      try { handleWsMessage(JSON.parse(ev.data)); } catch (e) { console.error(e); }
     };
     ws.onclose = () => setTimeout(connect, 2000);
     ws.onerror = () => ws.close();

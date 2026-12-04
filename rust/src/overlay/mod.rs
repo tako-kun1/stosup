@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{header, HeaderMap, Response, StatusCode};
@@ -16,11 +16,10 @@ use axum::middleware;
 use axum::response::{Html, IntoResponse, Json};
 use axum::routing::{get, post};
 use axum::Router;
-use futures_util::{SinkExt, StreamExt};
 use serde::Serialize;
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, SeekFrom};
-use tokio::sync::{broadcast, oneshot, watch, RwLock};
+use tokio::sync::{broadcast, watch, RwLock};
 
 use crate::media::{content_type_for_file_name, is_safe_stored_file_name};
 use crate::models::{
@@ -626,8 +625,8 @@ impl OverlaySharedState {
         media_enabled: bool,
         pickup_enabled: bool,
     ) -> Self {
-        let (tx, _) = broadcast::channel(512);
-        let (preview_tx, _) = broadcast::channel(256);
+        let (tx, _) = broadcast::channel(1024);
+        let (preview_tx, _) = broadcast::channel(512);
         let (obs_enabled_tx, _) = watch::channel(true);
         let (remote_auth_gen, _) = watch::channel(0u64);
         let initial_allow_lan = remote_config.allow_lan_access;
@@ -1189,17 +1188,38 @@ impl OverlaySharedState {
     }
 }
 
+struct RunningFlagGuard(Arc<AtomicBool>);
+
+impl Drop for RunningFlagGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 pub struct OverlayServerHandle {
     pub port: u16,
     pub allow_lan_access: bool,
-    shutdown_tx: Option<oneshot::Sender<()>>,
+    shutdown_tx: Option<watch::Sender<bool>>,
+    is_running: Arc<AtomicBool>,
 }
 
 impl OverlayServerHandle {
+    /// ローカル HTTP / WebSocket サーバータスクが現在稼働中かどうかを返す
+    pub fn is_alive(&self) -> bool {
+        self.is_running.load(Ordering::Acquire)
+    }
+
     pub fn stop(&mut self) {
+        self.is_running.store(false, Ordering::Release);
         if let Some(tx) = self.shutdown_tx.take() {
-            let _ = tx.send(());
+            let _ = tx.send(true);
         }
+    }
+}
+
+impl Drop for OverlayServerHandle {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 
@@ -1218,6 +1238,10 @@ pub fn start_overlay_server(
         let addr = SocketAddr::from((bind_ip, port));
         let listener = tokio::net::TcpListener::bind(addr).await?;
         let actual_port = listener.local_addr()?.port();
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let ws_shutdown_rx = shutdown_rx.clone();
+        let is_running = Arc::new(AtomicBool::new(true));
+        let running_flag_for_task = Arc::clone(&is_running);
 
         let app = Router::new()
             .route("/", get(index_handler))
@@ -1366,21 +1390,37 @@ pub fn start_overlay_server(
                 }),
             )
             .route("/media/{file_name}", get(media_file_handler))
-            .route("/ws", get(ws_handler))
+            .route(
+                "/ws",
+                get(
+                    move |ws: WebSocketUpgrade,
+                          headers: HeaderMap,
+                          query: Query<HashMap<String, String>>,
+                          state: State<Arc<OverlaySharedState>>| {
+                        let shutdown_rx = ws_shutdown_rx.clone();
+                        async move { ws_handler(ws, headers, query, state, shutdown_rx).await }
+                    },
+                ),
+            )
             .layer(middleware::from_fn_with_state(
                 Arc::clone(&shared),
                 remote_api::ip_access_guard,
             ))
             .with_state(shared);
 
-        let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
         tokio::spawn(async move {
+            let _running_guard = RunningFlagGuard(running_flag_for_task);
+            let mut serve_shutdown_rx = shutdown_rx;
             let _ = axum::serve(
                 listener,
                 app.into_make_service_with_connect_info::<SocketAddr>(),
             )
-            .with_graceful_shutdown(async {
-                let _ = shutdown_rx.await;
+            .with_graceful_shutdown(async move {
+                while !*serve_shutdown_rx.borrow() {
+                    if serve_shutdown_rx.changed().await.is_err() {
+                        break;
+                    }
+                }
             })
             .await;
         });
@@ -1389,6 +1429,7 @@ pub fn start_overlay_server(
             port: actual_port,
             allow_lan_access: allow_lan,
             shutdown_tx: Some(shutdown_tx),
+            is_running,
         })
     })
 }
@@ -1823,11 +1864,40 @@ async fn index_handler() -> Html<&'static str> {
     )
 }
 
+const WS_SEND_TIMEOUT: Duration = Duration::from_secs(10);
+const WS_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(15);
+const WS_IDLE_TIMEOUT: Duration = Duration::from_secs(50);
+
+async fn send_ws_with_timeout(socket: &mut WebSocket, msg: Message) -> bool {
+    matches!(
+        tokio::time::timeout(WS_SEND_TIMEOUT, socket.send(msg)).await,
+        Ok(Ok(()))
+    )
+}
+
+async fn send_snapshot_to_socket(
+    socket: &mut WebSocket,
+    state: &OverlaySharedState,
+    channel: Option<OverlayChannel>,
+    is_preview: bool,
+) -> bool {
+    let snapshot = if is_preview {
+        state.build_preview_snapshot(channel).await
+    } else {
+        state.build_snapshot(channel).await
+    };
+    if let Ok(json) = serde_json::to_string(&snapshot) {
+        return send_ws_with_timeout(socket, Message::Text(json.into())).await;
+    }
+    true
+}
+
 async fn ws_handler(
     ws: WebSocketUpgrade,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
     State(state): State<Arc<OverlaySharedState>>,
+    server_shutdown_rx: watch::Receiver<bool>,
 ) -> axum::response::Response {
     if remote_api::is_cross_site_browser_request(&headers, false) {
         return (
@@ -1836,7 +1906,7 @@ async fn ws_handler(
         )
             .into_response();
     }
-    if !state.is_obs_overlay_enabled() {
+    if !state.is_obs_overlay_enabled() || *server_shutdown_rx.borrow() {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             "OBS overlay is currently disabled",
@@ -1850,18 +1920,20 @@ async fn ws_handler(
         .get("preview")
         .map(|s| s == "1" || s.eq_ignore_ascii_case("true"))
         .unwrap_or(false);
-    ws.on_upgrade(move |socket| handle_socket(socket, state, channel, is_preview))
+    ws.on_upgrade(move |socket| {
+        handle_socket(socket, state, channel, is_preview, server_shutdown_rx)
+    })
 }
 
 async fn handle_socket(
-    socket: WebSocket,
+    mut socket: WebSocket,
     state: Arc<OverlaySharedState>,
     channel: Option<OverlayChannel>,
     is_preview: bool,
+    mut server_shutdown_rx: watch::Receiver<bool>,
 ) {
-    let (mut sender, mut receiver) = socket.split();
     let mut obs_rx = state.obs_enabled_tx.subscribe();
-    if !*obs_rx.borrow() {
+    if !*obs_rx.borrow() || *server_shutdown_rx.borrow() {
         return;
     }
 
@@ -1882,18 +1954,17 @@ async fn handle_socket(
         sub_channel,
     );
 
-    let snapshot = if is_preview {
-        state.build_preview_snapshot(channel).await
-    } else {
-        state.build_snapshot(channel).await
-    };
-    if let Ok(json) = serde_json::to_string(&snapshot) {
-        if sender.send(Message::Text(json.into())).await.is_err() {
-            return;
-        }
+    if !send_snapshot_to_socket(&mut socket, &state, channel, is_preview).await {
+        return;
     }
 
-    // 単一タスクの select! ループで送受信・切断検知を完結（切断時の残留タスクを完全防止）
+    let mut heartbeat = tokio::time::interval(WS_HEARTBEAT_INTERVAL);
+    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // 初回 tick は即発火するため消費し、15 秒後から定期送信を開始
+    heartbeat.tick().await;
+    let mut last_client_activity = Instant::now();
+
+    // 単一 socket + select! で送受信・ハートビート・Lagged 再同期・サーバー停止検知を完結
     loop {
         tokio::select! {
             recv = rx.recv() => {
@@ -1902,28 +1973,59 @@ async fn handle_socket(
                         if !payload.0.matches(channel) {
                             continue;
                         }
-                        if sender
-                            .send(Message::Text(payload.1.as_str().into()))
-                            .await
-                            .is_err()
+                        if !send_ws_with_timeout(
+                            &mut socket,
+                            Message::Text(payload.1.as_str().into()),
+                        )
+                        .await
                         {
                             break;
                         }
                     }
-                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        // 高頻度編集・バースト等でリングバッファが溢れた場合は最新 Snapshot を再送して再同期
+                        if !send_snapshot_to_socket(&mut socket, &state, channel, is_preview).await {
+                            break;
+                        }
+                    }
                     Err(broadcast::error::RecvError::Closed) => break,
                 }
             }
-            ws_msg = receiver.next() => {
+            ws_msg = socket.recv() => {
                 match ws_msg {
                     Some(Ok(Message::Close(_))) | None => break,
                     Some(Err(_)) => break,
-                    Some(Ok(_)) => {}
+                    Some(Ok(_)) => {
+                        last_client_activity = Instant::now();
+                    }
+                }
+            }
+            _ = heartbeat.tick() => {
+                if last_client_activity.elapsed() > WS_IDLE_TIMEOUT {
+                    let _ = send_ws_with_timeout(&mut socket, Message::Close(None)).await;
+                    break;
+                }
+                if !send_ws_with_timeout(&mut socket, Message::Ping(Bytes::new())).await {
+                    break;
+                }
+                if !send_ws_with_timeout(
+                    &mut socket,
+                    Message::Text("{\"type\":\"heartbeat\"}".into()),
+                )
+                .await
+                {
+                    break;
                 }
             }
             changed = obs_rx.changed() => {
                 if changed.is_err() || !*obs_rx.borrow() {
-                    let _ = sender.send(Message::Close(None)).await;
+                    let _ = send_ws_with_timeout(&mut socket, Message::Close(None)).await;
+                    break;
+                }
+            }
+            shutdown = server_shutdown_rx.changed() => {
+                if shutdown.is_err() || *server_shutdown_rx.borrow() {
+                    let _ = send_ws_with_timeout(&mut socket, Message::Close(None)).await;
                     break;
                 }
             }
@@ -2204,7 +2306,7 @@ mod tests {
                 rendered.contains(&expected_script),
                 "{name}.html にバージョン付き stosup-overlay.js が埋め込まれていません"
             );
-            // 旧キャッシュ JS でもクラッシュしないよう、すべての syncMods 呼び出しに typeof ガードがあること
+            // 旧キャッシュ JS でもクラッシュしないよう、すべての syncMods / connectWebSocket 呼び出しに typeof ガードがあること
             for line in html.lines() {
                 if line.contains("StosupOverlay.syncMods(") {
                     assert!(
@@ -2214,7 +2316,13 @@ mod tests {
                     );
                 }
             }
+            assert!(
+                html.contains("typeof window.StosupOverlay.connectWebSocket === 'function'"),
+                "{name}.html に connectWebSocket のガード付き呼び出しがありません"
+            );
         }
+        assert!(OVERLAY_COMMON_JS.contains("function connectWebSocket("));
+        assert!(OVERLAY_COMMON_JS.contains("data.type === 'heartbeat'"));
     }
 
     #[tokio::test]
@@ -2223,13 +2331,88 @@ mod tests {
         let mut h1 = start_overlay_server(0, false, Arc::clone(&state))
             .await
             .unwrap();
+        assert!(h1.is_alive());
         let port = h1.port;
         h1.stop();
+        assert!(!h1.is_alive());
 
         let mut h2 = start_overlay_server_with_retry(port, false, Arc::clone(&state))
             .await
             .expect("停止直後の同一ポート再バインドがリトライ付きで成功すること");
+        assert!(h2.is_alive());
         assert_eq!(h2.port, port);
         h2.stop();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_overlay_ws_resyncs_after_lagged_burst_and_closes_on_server_stop() {
+        use futures_util::StreamExt;
+        use tokio_tungstenite::tungstenite::Message as WsMsg;
+
+        let state = Arc::new(make_test_state());
+        let mut server = start_overlay_server(0, false, Arc::clone(&state))
+            .await
+            .unwrap();
+        let port = server.port;
+
+        let url = format!("ws://127.0.0.1:{port}/ws?channel=comments&preview=1");
+        let (mut ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+
+        // 初期 Snapshot を受信
+        let first = tokio::time::timeout(Duration::from_secs(3), ws.next())
+            .await
+            .expect("initial snapshot timeout")
+            .expect("stream open")
+            .expect("ws ok");
+        assert!(first.into_text().unwrap().contains("\"snapshot\""));
+
+        // プレビュー broadcast バッファ (512) を超える 700 連打で意図的に Lagged を発生させる
+        for rev in 1..=700u32 {
+            let cfg = OverlayConfig {
+                port,
+                comments_custom_css: format!("/* lag-rev={rev} */"),
+                ..Default::default()
+            };
+            state.update_config(cfg).await;
+        }
+
+        // クライアント側でドレインし、Lagged 再同期または最新イベント経由で最終 rev=700 が届くこと
+        let mut saw_latest = false;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while tokio::time::Instant::now() < deadline {
+            match tokio::time::timeout(Duration::from_millis(300), ws.next()).await {
+                Ok(Some(Ok(WsMsg::Text(t)))) => {
+                    if t.contains("/* lag-rev=700 */") {
+                        saw_latest = true;
+                        break;
+                    }
+                }
+                Ok(Some(Ok(_))) => {}
+                _ => break,
+            }
+        }
+        assert!(
+            saw_latest,
+            "高頻度バーストで Lagged が発生しても最新スタイル (rev=700) が再同期配信されること"
+        );
+
+        // サーバー停止時に接続中 WebSocket がゾンビ残留せず即座に終了すること
+        server.stop();
+        let mut closed = false;
+        let close_deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while tokio::time::Instant::now() < close_deadline {
+            match tokio::time::timeout(Duration::from_millis(300), ws.next()).await {
+                Ok(Some(Ok(WsMsg::Close(_)))) | Ok(None) | Ok(Some(Err(_))) => {
+                    closed = true;
+                    break;
+                }
+                Ok(Some(Ok(_))) => {}
+                Err(_) => break,
+            }
+        }
+        assert!(
+            closed,
+            "オーバーレイサーバー停止時に既存 WebSocket 接続が即座にクローズされること"
+        );
     }
 }

@@ -102,7 +102,12 @@ class _OverlayBgPickerState extends State<OverlayBgPicker> {
             final selected = item.value.toLowerCase() == currentLower;
             final isTransparent = item.value == 'transparent';
             return InkWell(
-              onTap: () => widget.onChanged(item.value),
+              onTap: () {
+                if (_hexCtrl.text != item.value) {
+                  _hexCtrl.text = item.value;
+                }
+                widget.onChanged(item.value);
+              },
               borderRadius: BorderRadius.circular(6),
               child: Container(
                 padding: EdgeInsets.symmetric(

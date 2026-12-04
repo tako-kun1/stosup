@@ -114,9 +114,11 @@ class _MediaReactionScreenState extends State<MediaReactionScreen> {
   void _copyOverlayUrl() {
     final url = '${widget.controller.overlayBaseUrl}/overlay/media';
     Clipboard.setData(ClipboardData(text: url));
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('リアクションステージの OBS 用 URL をコピーしました')),
-    );
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        const SnackBar(content: Text('リアクションステージの OBS 用 URL をコピーしました')),
+      );
   }
 
   Future<void> _openEditor({MediaReactionRule? initial}) async {

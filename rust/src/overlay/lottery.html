@@ -358,28 +358,33 @@
     }, 1100);
   }
 
+  function handleWsMessage(data) {
+    if (data.type === 'snapshot') {
+      if (data.mods && typeof window.StosupOverlay.syncMods === 'function') window.StosupOverlay.syncMods(data.mods, data.mods_revision);
+      config = Object.assign(config, data.config || {});
+      applyDesign();
+      if (data.last_lottery) renderWinners(data.last_lottery);
+    } else if (data.type === 'mods_updated') {
+      if (typeof window.StosupOverlay.syncMods === 'function') window.StosupOverlay.syncMods(data.mods, data.revision);
+      applyDesign();
+    } else if (data.type === 'lottery_result') {
+      showWithRoulette(data.result);
+    } else if (data.type === 'clear_lottery') {
+      clearStage();
+    } else if (data.type === 'config_updated') {
+      config = Object.assign(config, data.config || {});
+      applyDesign();
+    }
+  }
+
   function connect() {
+    if (typeof window.StosupOverlay.connectWebSocket === 'function') {
+      window.StosupOverlay.connectWebSocket('lottery', handleWsMessage);
+      return;
+    }
     const ws = new WebSocket(window.StosupOverlay.buildWsUrl('lottery'));
     ws.onmessage = (ev) => {
-      try {
-        const data = JSON.parse(ev.data);
-        if (data.type === 'snapshot') {
-          if (data.mods && typeof window.StosupOverlay.syncMods === 'function') window.StosupOverlay.syncMods(data.mods, data.mods_revision);
-          config = Object.assign(config, data.config || {});
-          applyDesign();
-          if (data.last_lottery) renderWinners(data.last_lottery);
-        } else if (data.type === 'mods_updated') {
-          if (typeof window.StosupOverlay.syncMods === 'function') window.StosupOverlay.syncMods(data.mods, data.revision);
-          applyDesign();
-        } else if (data.type === 'lottery_result') {
-          showWithRoulette(data.result);
-        } else if (data.type === 'clear_lottery') {
-          clearStage();
-        } else if (data.type === 'config_updated') {
-          config = Object.assign(config, data.config || {});
-          applyDesign();
-        }
-      } catch (e) { console.error(e); }
+      try { handleWsMessage(JSON.parse(ev.data)); } catch (e) { console.error(e); }
     };
     ws.onclose = () => setTimeout(connect, 2000);
     ws.onerror = () => ws.close();

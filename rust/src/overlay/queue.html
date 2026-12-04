@@ -424,30 +424,35 @@
     syncQueueList(dom.l2, dom.empty2, waitingKeyed, false, dom.rowMap);
   }
 
+  function handleWsMessage(data) {
+    if (data.type === 'snapshot') {
+      if (data.mods && typeof window.StosupOverlay.syncMods === 'function') window.StosupOverlay.syncMods(data.mods, data.mods_revision);
+      config = Object.assign(config, data.config || {});
+      queueState = data.queue_state || null;
+      if (typeof data.queue_enabled === 'boolean') enabled = data.queue_enabled;
+      applyDesign();
+      render();
+    } else if (data.type === 'mods_updated') {
+      if (typeof window.StosupOverlay.syncMods === 'function') window.StosupOverlay.syncMods(data.mods, data.revision);
+      applyDesign();
+    } else if (data.type === 'queue') {
+      queueState = data.queue || null;
+      if (typeof data.enabled === 'boolean') enabled = data.enabled;
+      render();
+    } else if (data.type === 'config_updated') {
+      config = Object.assign(config, data.config || {});
+      applyDesign();
+    }
+  }
+
   function connect() {
+    if (typeof window.StosupOverlay.connectWebSocket === 'function') {
+      window.StosupOverlay.connectWebSocket('queue', handleWsMessage);
+      return;
+    }
     const ws = new WebSocket(window.StosupOverlay.buildWsUrl('queue'));
     ws.onmessage = (ev) => {
-      try {
-        const data = JSON.parse(ev.data);
-        if (data.type === 'snapshot') {
-          if (data.mods && typeof window.StosupOverlay.syncMods === 'function') window.StosupOverlay.syncMods(data.mods, data.mods_revision);
-          config = Object.assign(config, data.config || {});
-          queueState = data.queue_state || null;
-          if (typeof data.queue_enabled === 'boolean') enabled = data.queue_enabled;
-          applyDesign();
-          render();
-        } else if (data.type === 'mods_updated') {
-          if (typeof window.StosupOverlay.syncMods === 'function') window.StosupOverlay.syncMods(data.mods, data.revision);
-          applyDesign();
-        } else if (data.type === 'queue') {
-          queueState = data.queue || null;
-          if (typeof data.enabled === 'boolean') enabled = data.enabled;
-          render();
-        } else if (data.type === 'config_updated') {
-          config = Object.assign(config, data.config || {});
-          applyDesign();
-        }
-      } catch (e) { console.error(e); }
+      try { handleWsMessage(JSON.parse(ev.data)); } catch (e) { console.error(e); }
     };
     ws.onclose = () => setTimeout(connect, 2000);
     ws.onerror = () => ws.close();

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -1603,6 +1605,184 @@ void main() {
     await tester.pumpAndSettle();
     expect(savedConfigs.last.port, 29876);
   });
+
+  test('StosupController.saveOverlayConfig は高頻度連打を直列化・最新値へ合流し順序逆転を防ぐ',
+      () async {
+    final ctrl = _SerializedSaveTestController();
+    addTearDown(ctrl.dispose);
+
+    final notices = <String>[];
+    ctrl.onNotice = (level, msg) => notices.add('$level:$msg');
+
+    // 10 回の高頻度スタイル保存を await せずに連続投入
+    final futures = <Future<void>>[];
+    for (var i = 1; i <= 10; i++) {
+      futures.add(ctrl.saveOverlayConfig(
+        _cloneOverlayConfigWithFontSize(ctrl.overlayConfig, 12 + i),
+      ));
+    }
+    await Future.wait(futures);
+
+    // 同時実行数は必ず 1（完全直列化）、かつ 10 連打は最新値へ合流される
+    expect(ctrl.maxConcurrent, 1);
+    expect(ctrl.executedConfigs.length, lessThan(10));
+    expect(ctrl.executedConfigs.last.commentFontSize, 22);
+    expect(ctrl.overlayConfig.commentFontSize, 22);
+    // 連続保存してもトースト通知がキュー溢れしない（合流後 1 回のみ）
+    expect(notices.length, 1);
+    expect(notices.single, startsWith('success:'));
+  });
+
+  testWidgets(
+      'OverlayScreen は保存中(in-flight)の連続再編集が巻き戻らず、ドロップダウンも外部レシピ変更に追従する',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1400, 1000);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final ctrl = _DeferredOverlaySaveController();
+    addTearDown(ctrl.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.darkTheme(),
+        home: Scaffold(body: OverlayScreen(controller: ctrl)),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('トークモニター / CSS'));
+    await tester.pumpAndSettle();
+
+    // アコーディオン A を展開して Weight ドロップダウンの初期状態を確認
+    await tester.ensureVisible(find.text('A. テキスト・タイポグラフィ'));
+    await tester.tap(find.text('A. テキスト・タイポグラフィ'));
+    await tester.pumpAndSettle();
+    expect(find.text('プリセット標準'), findsWidgets);
+
+    // 1. 「テレビ字幕（白＋黒フチ）」を適用（Weight 800）→ ドロップダウンが 800 (極太) へ追従
+    await tester.ensureVisible(find.text('テレビ字幕（白＋黒フチ）'));
+    await tester.tap(find.text('テレビ字幕（白＋黒フチ）'));
+    await tester.pumpAndSettle();
+    expect(find.text('800 (極太)'), findsOneWidget);
+
+    // 2. 保存開始（意図的に未完了のまま保持）
+    await tester.tap(find.text('保存して即時反映'));
+    await tester.pump();
+    expect(ctrl.pendingSaves.length, 1);
+
+    // 3. 保存完了前にユーザーが「プリセット標準に戻す」を押し、直後に 1 回目の保存応答＆イベントが到着
+    await tester.ensureVisible(find.text('プリセット標準に戻す'));
+    await tester.tap(find.text('プリセット標準に戻す'));
+    await tester.pump();
+    expect(find.text('プリセット標準'), findsWidgets);
+
+    ctrl.completeNextSave();
+    await tester.pumpAndSettle();
+
+    // 先行保存の応答が返っても編集中の「プリセット標準」(enabled=false) が巻き戻っていないこと
+    expect(find.text('カスタム有効'), findsNothing);
+    expect(find.text('800 (極太)'), findsNothing);
+
+    // 4. 続けて再保存すると最新の enabled=false が確実に保存される
+    await tester.tap(find.text('保存して即時反映'));
+    await tester.pump();
+    ctrl.completeNextSave();
+    await tester.pumpAndSettle();
+    expect(ctrl.savedConfigs.last.visualStyles['comments']?.enabled, isFalse);
+  });
+}
+
+OverlayConfig _cloneOverlayConfigWithFontSize(OverlayConfig c, int fontSize) {
+  return OverlayConfig(
+    port: c.port,
+    commentFontSize: fontSize,
+    commentMaxItems: c.commentMaxItems,
+    showIcons: c.showIcons,
+    showTimestamps: c.showTimestamps,
+    defaultBubbleBg: c.defaultBubbleBg,
+    defaultTextColor: c.defaultTextColor,
+    commentsTheme: c.commentsTheme,
+    lotteryTheme: c.lotteryTheme,
+    counterTheme: c.counterTheme,
+    firstTimeTheme: c.firstTimeTheme,
+    superchatTheme: c.superchatTheme,
+    pollTheme: c.pollTheme,
+    pickupTheme: c.pickupTheme,
+    queueTheme: c.queueTheme,
+    mediaTheme: c.mediaTheme,
+    commentsBgColor: c.commentsBgColor,
+    lotteryBgColor: c.lotteryBgColor,
+    counterBgColor: c.counterBgColor,
+    firstTimeBgColor: c.firstTimeBgColor,
+    superchatBgColor: c.superchatBgColor,
+    pollBgColor: c.pollBgColor,
+    pickupBgColor: c.pickupBgColor,
+    queueBgColor: c.queueBgColor,
+    mediaBgColor: c.mediaBgColor,
+    commentsFontFamily: c.commentsFontFamily,
+    lotteryFontFamily: c.lotteryFontFamily,
+    counterFontFamily: c.counterFontFamily,
+    firstTimeFontFamily: c.firstTimeFontFamily,
+    superchatFontFamily: c.superchatFontFamily,
+    pollFontFamily: c.pollFontFamily,
+    pickupFontFamily: c.pickupFontFamily,
+    queueFontFamily: c.queueFontFamily,
+    mediaFontFamily: c.mediaFontFamily,
+    commentsCustomCss: c.commentsCustomCss,
+    lotteryCustomCss: c.lotteryCustomCss,
+    counterCustomCss: c.counterCustomCss,
+    firstTimeCustomCss: c.firstTimeCustomCss,
+    superchatCustomCss: c.superchatCustomCss,
+    pollCustomCss: c.pollCustomCss,
+    pickupCustomCss: c.pickupCustomCss,
+    queueCustomCss: c.queueCustomCss,
+    mediaCustomCss: c.mediaCustomCss,
+    visualStyles: Map<String, OverlayVisualStyle>.from(c.visualStyles),
+  );
+}
+
+class _SerializedSaveTestController extends StosupController {
+  int _active = 0;
+  int maxConcurrent = 0;
+  final List<OverlayConfig> executedConfigs = [];
+
+  @override
+  Future<OverlayConfig> performSaveOverlayConfig(OverlayConfig config) async {
+    _active++;
+    if (_active > maxConcurrent) {
+      maxConcurrent = _active;
+    }
+    executedConfigs.add(config);
+    await Future<void>.delayed(const Duration(milliseconds: 15));
+    _active--;
+    return config;
+  }
+}
+
+class _DeferredOverlaySaveController extends StosupController {
+  final List<(OverlayConfig, Completer<OverlayConfig>)> pendingSaves = [];
+  final List<OverlayConfig> savedConfigs = [];
+
+  @override
+  Future<OverlayConfig> performSaveOverlayConfig(OverlayConfig config) {
+    final completer = Completer<OverlayConfig>();
+    pendingSaves.add((config, completer));
+    return completer.future;
+  }
+
+  void completeNextSave() {
+    final (cfg, completer) = pendingSaves.removeAt(0);
+    savedConfigs.add(cfg);
+    completer.complete(cfg);
+    handleEventForTest(
+      AppEvent(
+        kind: AppEventKind.overlayConfigUpdated,
+        overlayConfig: cfg,
+      ),
+    );
+  }
 }
 
 class _OverlaySaveCaptureController extends StosupController {

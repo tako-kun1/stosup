@@ -53,6 +53,7 @@ class _SystemFontPickerState extends State<SystemFontPicker> {
         availableFonts: widget.availableFonts,
       ),
     );
+    if (!mounted) return;
     if (picked != null) {
       widget.onChanged(picked);
     }

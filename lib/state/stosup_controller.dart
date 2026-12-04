@@ -327,6 +327,8 @@ class StosupController extends ChangeNotifier {
   void Function(String level, String message)? onNotice;
 
   StreamSubscription<AppEvent>? _eventSub;
+  Timer? _eventReconnectTimer;
+  int _eventReconnectAttempt = 0;
   Timer? _usersRefreshDebounce;
   Timer? _commentNotifyTimer;
   bool _usersViewActive = false;
@@ -338,6 +340,28 @@ class StosupController extends ChangeNotifier {
   int _lotteryHistoryEpoch = 0;
   int _fontsEpoch = 0;
   int _remoteEpoch = 0;
+
+  // オーバーレイ設定保存の直列化・最新値合流（Coalescing）管理
+  bool _isSavingOverlayConfig = false;
+  OverlayConfig Function(OverlayConfig current)? _pendingOverlayUpdate;
+  String? _pendingOverlayNotice;
+  Completer<void>? _overlaySaveDrainCompleter;
+  int _overlaySaveEpoch = 0;
+
+  bool get isSavingOverlayConfig => _isSavingOverlayConfig;
+
+  static const List<StosupTopic> _overlayConfigTopics = [
+    StosupTopic.shell,
+    StosupTopic.overlay,
+    StosupTopic.automation,
+    StosupTopic.media,
+    StosupTopic.counters,
+    StosupTopic.firstTime,
+    StosupTopic.superchat,
+    StosupTopic.poll,
+    StosupTopic.queue,
+    StosupTopic.lottery,
+  ];
 
   /// ユーザーリスト / ユーザー抽選画面を表示中かどうかを切り替え、非表示時の不要な全件同期を抑止する
   void setUsersViewActive(bool active) {
@@ -382,13 +406,7 @@ class StosupController extends ChangeNotifier {
         _loadInitialLicenseStatusLocal(),
       ]);
 
-      _eventSub?.cancel();
-      _eventSub = api.subscribeEvents().listen(
-        _handleEvent,
-        onError: (Object e, StackTrace st) {
-          debugPrint('Stosup event stream error: $e');
-        },
-      );
+      _startEventSubscription();
 
       isInitialized = true;
       notifyListeners();
@@ -405,6 +423,41 @@ class StosupController extends ChangeNotifier {
       initError = e.toString();
       notifyListeners();
     }
+  }
+
+  void _startEventSubscription() {
+    _eventReconnectTimer?.cancel();
+    _eventReconnectTimer = null;
+    _eventSub?.cancel();
+    _eventSub = api.subscribeEvents().listen(
+      (ev) {
+        _eventReconnectAttempt = 0;
+        _handleEvent(ev);
+      },
+      onError: (Object e, StackTrace st) {
+        debugPrint('Stosup event stream error: $e');
+        _scheduleEventReconnect();
+      },
+      onDone: () {
+        if (!_isDisposed) {
+          debugPrint('Stosup event stream closed unexpectedly; reconnecting');
+          _scheduleEventReconnect();
+        }
+      },
+      cancelOnError: true,
+    );
+  }
+
+  void _scheduleEventReconnect() {
+    if (_isDisposed || _eventReconnectTimer != null) return;
+    _eventReconnectAttempt++;
+    final delaySec = _eventReconnectAttempt.clamp(1, 5);
+    _eventReconnectTimer = Timer(Duration(seconds: delaySec), () {
+      _eventReconnectTimer = null;
+      if (!_isDisposed) {
+        _startEventSubscription();
+      }
+    });
   }
 
   Future<void> _loadInitialLicenseStatusLocal() async {
@@ -799,18 +852,7 @@ class StosupController extends ChangeNotifier {
       case AppEventKind.overlayConfigUpdated:
         if (ev.overlayConfig != null) {
           overlayConfig = ev.overlayConfig!;
-          _notifyTopics(const [
-            StosupTopic.shell,
-            StosupTopic.overlay,
-            StosupTopic.automation,
-            StosupTopic.media,
-            StosupTopic.counters,
-            StosupTopic.firstTime,
-            StosupTopic.superchat,
-            StosupTopic.poll,
-            StosupTopic.queue,
-            StosupTopic.lottery,
-          ]);
+          _notifyTopics(_overlayConfigTopics);
         }
       case AppEventKind.userLotteryWinnersUpdated:
         if (ev.userLotteryWonIds != null) {
@@ -1643,65 +1685,57 @@ class StosupController extends ChangeNotifier {
 
   /// リアクションステージオーバーレイ (/overlay/media) の背景色のみを即時更新・全端末へ同期する
   Future<void> setMediaOverlayBgColor(String bgColor) async {
-    final c = overlayConfig;
-    final next = OverlayConfig(
-      port: c.port,
-      commentFontSize: c.commentFontSize,
-      commentMaxItems: c.commentMaxItems,
-      showIcons: c.showIcons,
-      showTimestamps: c.showTimestamps,
-      defaultBubbleBg: c.defaultBubbleBg,
-      defaultTextColor: c.defaultTextColor,
-      commentsTheme: c.commentsTheme,
-      lotteryTheme: c.lotteryTheme,
-      counterTheme: c.counterTheme,
-      firstTimeTheme: c.firstTimeTheme,
-      superchatTheme: c.superchatTheme,
-      pollTheme: c.pollTheme,
-      pickupTheme: c.pickupTheme,
-      queueTheme: c.queueTheme,
-      mediaTheme: c.mediaTheme,
-      commentsBgColor: c.commentsBgColor,
-      lotteryBgColor: c.lotteryBgColor,
-      counterBgColor: c.counterBgColor,
-      firstTimeBgColor: c.firstTimeBgColor,
-      superchatBgColor: c.superchatBgColor,
-      pollBgColor: c.pollBgColor,
-      pickupBgColor: c.pickupBgColor,
-      queueBgColor: c.queueBgColor,
-      mediaBgColor: bgColor,
-      commentsFontFamily: c.commentsFontFamily,
-      lotteryFontFamily: c.lotteryFontFamily,
-      counterFontFamily: c.counterFontFamily,
-      firstTimeFontFamily: c.firstTimeFontFamily,
-      superchatFontFamily: c.superchatFontFamily,
-      pollFontFamily: c.pollFontFamily,
-      pickupFontFamily: c.pickupFontFamily,
-      queueFontFamily: c.queueFontFamily,
-      mediaFontFamily: c.mediaFontFamily,
-      commentsCustomCss: c.commentsCustomCss,
-      lotteryCustomCss: c.lotteryCustomCss,
-      counterCustomCss: c.counterCustomCss,
-      firstTimeCustomCss: c.firstTimeCustomCss,
-      superchatCustomCss: c.superchatCustomCss,
-      pollCustomCss: c.pollCustomCss,
-      pickupCustomCss: c.pickupCustomCss,
-      queueCustomCss: c.queueCustomCss,
-      mediaCustomCss: c.mediaCustomCss,
-      visualStyles: c.visualStyles,
+    await _enqueueOverlayConfigUpdate(
+      (c) => OverlayConfig(
+        port: c.port,
+        commentFontSize: c.commentFontSize,
+        commentMaxItems: c.commentMaxItems,
+        showIcons: c.showIcons,
+        showTimestamps: c.showTimestamps,
+        defaultBubbleBg: c.defaultBubbleBg,
+        defaultTextColor: c.defaultTextColor,
+        commentsTheme: c.commentsTheme,
+        lotteryTheme: c.lotteryTheme,
+        counterTheme: c.counterTheme,
+        firstTimeTheme: c.firstTimeTheme,
+        superchatTheme: c.superchatTheme,
+        pollTheme: c.pollTheme,
+        pickupTheme: c.pickupTheme,
+        queueTheme: c.queueTheme,
+        mediaTheme: c.mediaTheme,
+        commentsBgColor: c.commentsBgColor,
+        lotteryBgColor: c.lotteryBgColor,
+        counterBgColor: c.counterBgColor,
+        firstTimeBgColor: c.firstTimeBgColor,
+        superchatBgColor: c.superchatBgColor,
+        pollBgColor: c.pollBgColor,
+        pickupBgColor: c.pickupBgColor,
+        queueBgColor: c.queueBgColor,
+        mediaBgColor: bgColor,
+        commentsFontFamily: c.commentsFontFamily,
+        lotteryFontFamily: c.lotteryFontFamily,
+        counterFontFamily: c.counterFontFamily,
+        firstTimeFontFamily: c.firstTimeFontFamily,
+        superchatFontFamily: c.superchatFontFamily,
+        pollFontFamily: c.pollFontFamily,
+        pickupFontFamily: c.pickupFontFamily,
+        queueFontFamily: c.queueFontFamily,
+        mediaFontFamily: c.mediaFontFamily,
+        commentsCustomCss: c.commentsCustomCss,
+        lotteryCustomCss: c.lotteryCustomCss,
+        counterCustomCss: c.counterCustomCss,
+        firstTimeCustomCss: c.firstTimeCustomCss,
+        superchatCustomCss: c.superchatCustomCss,
+        pollCustomCss: c.pollCustomCss,
+        pickupCustomCss: c.pickupCustomCss,
+        queueCustomCss: c.queueCustomCss,
+        mediaCustomCss: c.mediaCustomCss,
+        visualStyles: c.visualStyles,
+      ),
+      notice: bgColor == 'transparent'
+          ? 'リアクションステージの背景色を透過に戻しました'
+          : 'リアクションステージの背景色を $bgColor に変更しました',
     );
-    try {
-      overlayConfig = await api.saveOverlayConfig(config: next);
-      notifyListeners();
-      onNotice?.call(
-        'success',
-        bgColor == 'transparent'
-            ? 'リアクションステージの背景色を透過に戻しました'
-            : 'リアクションステージの背景色を $bgColor に変更しました',
-      );
-    } catch (e) {
-      onNotice?.call('error', e.toString());
-    }
   }
 
   // ==================== 初見カウンター ====================
@@ -1760,20 +1794,88 @@ class StosupController extends ChangeNotifier {
 
   String get overlayBaseUrl => 'http://127.0.0.1:${overlayConfig.port}';
 
-  Future<void> saveOverlayConfig(OverlayConfig config) async {
-    try {
-      final prevPort = overlayConfig.port;
-      overlayConfig = await api.saveOverlayConfig(config: config);
-      // ポート番号が変わった時だけ LAN/QR 情報を再生成（デザイン・CSS 保存時の ipconfig 起動を回避）
-      if (overlayConfig.port != prevPort) {
-        remoteAccessStatus = await api.getRemoteAccessStatus();
-        _remoteEpoch++;
-      }
-      notifyListeners();
-      onNotice?.call('success', 'オーバーレイスタジオ設定を保存しました');
-    } catch (e) {
-      onNotice?.call('error', e.toString());
+  /// テスト差し替え用の保存実行フック（本番は Rust FFI を呼び出す）
+  @visibleForTesting
+  Future<OverlayConfig> performSaveOverlayConfig(OverlayConfig config) =>
+      api.saveOverlayConfig(config: config);
+
+  /// オーバーレイ設定の保存要求を直列化し、実行中に届いた連続更新は最新の 1 件へ安全に合流する
+  Future<void> _enqueueOverlayConfigUpdate(
+    OverlayConfig Function(OverlayConfig current) updater, {
+    String? notice,
+  }) async {
+    _pendingOverlayUpdate = updater;
+    _pendingOverlayNotice = notice;
+
+    if (_isSavingOverlayConfig) {
+      await _overlaySaveDrainCompleter?.future;
+      return;
     }
+
+    _isSavingOverlayConfig = true;
+    final drainCompleter = Completer<void>();
+    _overlaySaveDrainCompleter = drainCompleter;
+    var portChangedAny = false;
+    String? lastSuccessNotice;
+
+    try {
+      while (_pendingOverlayUpdate != null && !_isDisposed) {
+        final nextUpdater = _pendingOverlayUpdate!;
+        final nextNotice = _pendingOverlayNotice;
+        _pendingOverlayUpdate = null;
+        _pendingOverlayNotice = null;
+
+        final target = nextUpdater(overlayConfig);
+        final prevPort = overlayConfig.port;
+        final myEpoch = ++_overlaySaveEpoch;
+
+        try {
+          final saved = await performSaveOverlayConfig(target);
+          if (_isDisposed) return;
+          if (myEpoch == _overlaySaveEpoch) {
+            overlayConfig = saved;
+          }
+          if (saved.port != prevPort) {
+            portChangedAny = true;
+          }
+          lastSuccessNotice = nextNotice;
+          _notifyTopics(_overlayConfigTopics);
+        } catch (e) {
+          if (_isDisposed) return;
+          lastSuccessNotice = null;
+          onNotice?.call('error', e.toString());
+        }
+      }
+
+      if (_isDisposed) return;
+
+      // ポート番号が変わった時だけ LAN/QR 情報を再生成（デザイン・CSS 保存時の ipconfig 起動を回避）
+      if (portChangedAny) {
+        try {
+          remoteAccessStatus = await api.getRemoteAccessStatus();
+          if (_isDisposed) return;
+          _remoteEpoch++;
+          _notifyTopics(const [StosupTopic.shell, StosupTopic.settings]);
+        } catch (_) {}
+      }
+
+      if (lastSuccessNotice != null) {
+        onNotice?.call('success', lastSuccessNotice);
+      }
+    } finally {
+      _isSavingOverlayConfig = false;
+      _overlaySaveDrainCompleter = null;
+      if (!drainCompleter.isCompleted) {
+        drainCompleter.complete();
+      }
+    }
+  }
+
+  Future<void> saveOverlayConfig(OverlayConfig config) async {
+    await _enqueueOverlayConfigUpdate(
+      (_) => config,
+      notice: 'オーバーレイスタジオ設定を保存しました',
+    );
   }
 
   // ==================== ローカルネットワーク接続・Web リモコン ====================
@@ -2399,6 +2501,8 @@ class StosupController extends ChangeNotifier {
   @override
   void dispose() {
     _isDisposed = true;
+    _eventReconnectTimer?.cancel();
+    _eventReconnectTimer = null;
     _eventSub?.cancel();
     _usersRefreshDebounce?.cancel();
     _commentNotifyTimer?.cancel();

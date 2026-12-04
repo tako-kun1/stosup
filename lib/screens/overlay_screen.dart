@@ -104,6 +104,8 @@ class _OverlayScreenState extends State<OverlayScreen>
   late String _mediaFont;
   late Map<String, OverlayVisualStyle> _visualStyles;
   late OverlayConfig _lastSyncedOverlayConfig;
+  OverlayConfig? _lastSubmittedOverlayConfig;
+  int _inFlightSaveCount = 0;
 
   static const List<String> _allOverlayKeys = [
     'comments',
@@ -384,7 +386,21 @@ class _OverlayScreenState extends State<OverlayScreen>
   void _onControllerChanged() {
     if (!mounted) return;
     final latestCfg = widget.controller.overlayConfig;
-    // Map の値比較で真に設定が変化したときだけ同期し、保存直後の同一内容イベント再到着による編集中ステート上書きを防ぐ
+    // 自己保存の完了待ち（in-flight）中に到着した通知では編集中ステートを巻き戻さない
+    if (_inFlightSaveCount > 0) {
+      if (_lastSubmittedOverlayConfig != null &&
+          latestCfg.port != _lastSubmittedOverlayConfig!.port) {
+        _setTextIfDifferent(_portCtrl, latestCfg.port.toString());
+      }
+      _lastSyncedOverlayConfig = latestCfg;
+      return;
+    }
+    if (_lastSubmittedOverlayConfig != null &&
+        _overlayConfigEquals(latestCfg, _lastSubmittedOverlayConfig!)) {
+      _lastSyncedOverlayConfig = latestCfg;
+      return;
+    }
+    // Map の値比較で真に外部から設定が変化したときだけ同期し、保存直後の同一内容イベント再到着による編集中ステート上書きを防ぐ
     if (!_overlayConfigEquals(latestCfg, _lastSyncedOverlayConfig)) {
       setState(() {
         _syncFromConfig(latestCfg);
@@ -437,15 +453,17 @@ class _OverlayScreenState extends State<OverlayScreen>
 
   void _copy(String url, String label) {
     Clipboard.setData(ClipboardData(text: url));
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('$label の OBS 用 URL をコピーしました')),
-    );
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(content: Text('$label の OBS 用 URL をコピーしました')),
+      );
   }
 
   Future<void> _save() async {
     final port = int.tryParse(_portCtrl.text.trim()) ??
         widget.controller.overlayConfig.port;
-    await widget.controller.saveOverlayConfig(OverlayConfig(
+    final target = OverlayConfig(
       port: port.clamp(1024, 65535),
       commentFontSize: _fontSize,
       commentMaxItems: _maxItems,
@@ -490,7 +508,23 @@ class _OverlayScreenState extends State<OverlayScreen>
       queueCustomCss: _queueCssCtrl.text,
       mediaCustomCss: _mediaCssCtrl.text,
       visualStyles: Map<String, OverlayVisualStyle>.from(_visualStyles),
-    ));
+    );
+    _lastSubmittedOverlayConfig = target;
+    _inFlightSaveCount++;
+    try {
+      await widget.controller.saveOverlayConfig(target);
+    } finally {
+      _inFlightSaveCount = (_inFlightSaveCount - 1).clamp(0, 1000000);
+    }
+    if (!mounted || _inFlightSaveCount > 0) return;
+    final serverCfg = widget.controller.overlayConfig;
+    _lastSyncedOverlayConfig = serverCfg;
+    if (_lastSubmittedOverlayConfig != null &&
+        serverCfg.port != _lastSubmittedOverlayConfig!.port) {
+      setState(() {
+        _setTextIfDifferent(_portCtrl, serverCfg.port.toString());
+      });
+    }
   }
 
   OverlayVisualStyle _styleFor(String key) =>
@@ -502,11 +536,13 @@ class _OverlayScreenState extends State<OverlayScreen>
         _visualStyles[k] = source;
       }
     });
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('現在のビジュアルスタイルを全 9 オーバーレイにコピーしました（「保存して即時反映」で適用されます）'),
-      ),
-    );
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        const SnackBar(
+          content: Text('現在のビジュアルスタイルを全 9 オーバーレイにコピーしました（「保存して即時反映」で適用されます）'),
+        ),
+      );
   }
 
   @override
@@ -662,6 +698,7 @@ class _OverlayScreenState extends State<OverlayScreen>
         Expanded(
           child: TabBarView(
             controller: _tabCtrl,
+            physics: const NeverScrollableScrollPhysics(),
             children: [
               _buildGeneralTab(obsEnabled),
               _buildDesignTab(
