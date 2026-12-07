@@ -1332,3 +1332,118 @@ pub async fn clear_mod_script_logs() -> Result<(), String> {
     runtime.clear_mod_script_logs().await;
     Ok(())
 }
+
+// ==================== v0.6.2 使い勝手・OBS接続数・診断レポート・スタイル共有 ====================
+
+pub async fn get_overlay_client_stats() -> Result<OverlayClientStats, String> {
+    let runtime = get_runtime().map_err(|e| e.to_string())?;
+    Ok(runtime.get_overlay_client_stats().await)
+}
+
+pub async fn get_ui_preferences() -> Result<UiPreferences, String> {
+    let runtime = get_runtime().map_err(|e| e.to_string())?;
+    Ok(runtime.get_ui_preferences().await)
+}
+
+pub async fn save_ui_preferences(prefs: UiPreferences) -> Result<UiPreferences, String> {
+    let runtime = get_runtime().map_err(|e| e.to_string())?;
+    runtime
+        .save_ui_preferences(prefs)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// 開発者専用公開鍵で暗号化された詳細トラブルシュート診断レポートを生成する
+pub async fn generate_encrypted_diagnostic_report(
+    client_meta_json: String,
+) -> Result<String, String> {
+    let runtime = get_runtime().map_err(|e| e.to_string())?;
+    runtime
+        .generate_encrypted_diagnostic_report(&client_meta_json)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// 生成済み診断レポートを OS 保存ダイアログで .txt ファイルへ保存する
+pub async fn save_diagnostic_report_with_dialog(
+    report_text: String,
+) -> Result<Option<String>, String> {
+    let default_name = format!(
+        "stosup-diagnostic-{}.txt",
+        Utc::now().format("%Y%m%d-%H%M%S")
+    );
+    let path = tokio::task::spawn_blocking(move || {
+        backup::pick_export_file_path(&default_name, "テキストファイル (*.txt)", "txt")
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    match path {
+        Some(p) => {
+            let p_clone = p.clone();
+            tokio::task::spawn_blocking(move || std::fs::write(&p_clone, report_text.as_bytes()))
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| format!("診断レポートの保存に失敗しました: {}", e))?;
+            Ok(Some(p))
+        }
+        None => Ok(None),
+    }
+}
+
+/// オーバーレイスタイル JSON を保存ダイアログで書き出す
+pub async fn export_overlay_style_json_with_dialog(
+    default_name: String,
+    json_content: String,
+) -> Result<Option<String>, String> {
+    let safe_name = if default_name.trim().is_empty() {
+        format!("stosup-style-{}.json", Utc::now().format("%Y%m%d-%H%M%S"))
+    } else {
+        default_name
+    };
+    let path = tokio::task::spawn_blocking(move || {
+        backup::pick_export_file_path(&safe_name, "JSON ファイル (*.json)", "json")
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    match path {
+        Some(p) => {
+            let p_clone = p.clone();
+            tokio::task::spawn_blocking(move || std::fs::write(&p_clone, json_content.as_bytes()))
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| format!("スタイル JSON の書き出しに失敗しました: {}", e))?;
+            Ok(Some(p))
+        }
+        None => Ok(None),
+    }
+}
+
+/// OS ファイル選択ダイアログからオーバーレイスタイル JSON を読み込む（最大 2MB）
+pub async fn import_overlay_style_json_with_dialog() -> Result<Option<String>, String> {
+    let path = tokio::task::spawn_blocking(move || {
+        backup::pick_import_file_path(
+            "スタイル JSON を読み込み",
+            "JSON ファイル (*.json)",
+            "json",
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    match path {
+        Some(p) => {
+            let content = tokio::task::spawn_blocking(move || -> Result<String, String> {
+                let meta = std::fs::metadata(&p)
+                    .map_err(|e| format!("ファイル情報の取得に失敗しました: {}", e))?;
+                if meta.len() > 2 * 1024 * 1024 {
+                    return Err("スタイル JSON のサイズが大きすぎます（上限 2MB）".to_string());
+                }
+                std::fs::read_to_string(&p)
+                    .map_err(|e| format!("ファイルの読み込みに失敗しました: {}", e))
+            })
+            .await
+            .map_err(|e| e.to_string())??;
+            Ok(Some(content))
+        }
+        None => Ok(None),
+    }
+}

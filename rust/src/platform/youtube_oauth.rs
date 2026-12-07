@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use anyhow::{anyhow, Context, Result};
 use axum::extract::Query;
+use axum::http::StatusCode;
 use axum::response::Html;
 use axum::routing::get;
 use axum::Router;
@@ -42,15 +43,29 @@ pub fn save_oauth_client_config(
     client_secret: &str,
 ) -> Result<()> {
     db.set_setting("yt_oauth_client_id", client_id.trim())?;
-    db.set_setting("yt_oauth_client_secret", client_secret.trim())?;
+    let trimmed_secret = client_secret.trim();
+    if trimmed_secret.is_empty() {
+        db.set_setting("yt_oauth_client_secret", "")?;
+    } else {
+        let protected = crate::secret_store::protect_secret(trimmed_secret)?;
+        db.set_setting("yt_oauth_client_secret", &protected)?;
+    }
     Ok(())
+}
+
+fn load_oauth_client_secret(db: &Database) -> Result<String> {
+    let raw = db
+        .get_setting("yt_oauth_client_secret")?
+        .unwrap_or_default();
+    if raw.trim().is_empty() {
+        return Ok(String::new());
+    }
+    crate::secret_store::unprotect_secret(&raw).or_else(|_| Ok(String::new()))
 }
 
 pub fn get_oauth_status(db: &Database) -> Result<YouTubeOAuthStatus> {
     let client_id = db.get_setting("yt_oauth_client_id")?.unwrap_or_default();
-    let client_secret = db
-        .get_setting("yt_oauth_client_secret")?
-        .unwrap_or_default();
+    let client_secret = load_oauth_client_secret(db)?;
     let tokens = load_tokens(db)?;
     Ok(YouTubeOAuthStatus {
         client_id,
@@ -67,7 +82,11 @@ pub fn clear_oauth_tokens(db: &Database) -> Result<()> {
 }
 
 pub fn load_tokens(db: &Database) -> Result<Option<StoredOAuthTokens>> {
-    if let Some(json) = db.get_setting("yt_oauth_tokens")? {
+    if let Some(raw) = db.get_setting("yt_oauth_tokens")? {
+        let json = match crate::secret_store::unprotect_secret(&raw) {
+            Ok(plain) => plain,
+            Err(_) => return Ok(None),
+        };
         if let Ok(tokens) = serde_json::from_str::<StoredOAuthTokens>(&json) {
             return Ok(Some(tokens));
         }
@@ -77,7 +96,34 @@ pub fn load_tokens(db: &Database) -> Result<Option<StoredOAuthTokens>> {
 
 fn save_tokens(db: &Database, tokens: &StoredOAuthTokens) -> Result<()> {
     let json = serde_json::to_string(tokens)?;
-    db.set_setting("yt_oauth_tokens", &json)
+    let protected = crate::secret_store::protect_secret(&json)?;
+    db.set_setting("yt_oauth_tokens", &protected)
+}
+
+fn build_oauth_http_client() -> Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .https_only(true)
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .context("OAuth HTTP クライアントの作成に失敗しました")
+}
+
+fn summarize_oauth_error_body(raw_body: &str) -> String {
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(raw_body) {
+        let err = v.get("error").and_then(|x| x.as_str()).unwrap_or("");
+        let desc = v
+            .get("error_description")
+            .and_then(|x| x.as_str())
+            .unwrap_or("");
+        if !err.is_empty() && !desc.is_empty() {
+            return format!("{}: {}", err, desc);
+        }
+        if !err.is_empty() {
+            return err.to_string();
+        }
+    }
+    "認証サーバーエラー".to_string()
 }
 
 /// ブラウザを開いて Google OAuth 2.0 (Loopback + PKCE) 認証を行う
@@ -87,9 +133,7 @@ pub async fn run_oauth_login(db: Arc<Mutex<Database>>) -> Result<YouTubeOAuthSta
         let cid = guard
             .get_setting("yt_oauth_client_id")?
             .unwrap_or_default();
-        let csec = guard
-            .get_setting("yt_oauth_client_secret")?
-            .unwrap_or_default();
+        let csec = load_oauth_client_secret(&guard)?;
         (cid, csec)
     };
 
@@ -127,37 +171,67 @@ pub async fn run_oauth_login(db: Arc<Mutex<Database>>) -> Result<YouTubeOAuthSta
             let shared_tx = Arc::clone(&shared_tx);
             let expected_state = expected_state_clone.clone();
             async move {
-                let mut guard = shared_tx.lock().await;
-                if let Some(tx) = guard.take() {
-                    if let Some(err) = params.get("error") {
-                        let _ = tx.send(Err(anyhow!("Google認証がキャンセルまたは拒否されました: {}", err)));
-                        return Html(
+                let state = params.get("state").cloned().unwrap_or_default();
+                let code = params.get("code").cloned().unwrap_or_default();
+
+                if let Some(err) = params.get("error") {
+                    // 正規認証フローのキャンセルのみ受け付け（state 不一致による外部妨害 DoS を防止）
+                    if !state.is_empty() && !crate::remote::constant_time_eq(&state, &expected_state) {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            Html(
+                                "<!DOCTYPE html><html lang='ja'><head><meta charset='utf-8'><title>Stosup 認証エラー</title></head>\
+                                 <body style='font-family:sans-serif;background:#0f172a;color:#f8fafc;display:flex;align-items:center;justify-content:center;height:100vh;margin:0'>\
+                                 <div style='text-align:center'><h2>無効な認証リクエスト</h2><p>このタブを閉じてください。</p></div></body></html>"
+                                    .to_string(),
+                            ),
+                        );
+                    }
+                    let mut guard = shared_tx.lock().await;
+                    if let Some(tx) = guard.take() {
+                        let _ = tx.send(Err(anyhow!(
+                            "Google認証がキャンセルまたは拒否されました: {}",
+                            err
+                        )));
+                    }
+                    return (
+                        StatusCode::OK,
+                        Html(
                             "<!DOCTYPE html><html lang='ja'><head><meta charset='utf-8'><title>Stosup 認証エラー</title></head>\
                              <body style='font-family:sans-serif;background:#0f172a;color:#f8fafc;display:flex;align-items:center;justify-content:center;height:100vh;margin:0'>\
                              <div style='text-align:center'><h2>認証がキャンセルされました</h2><p>このタブを閉じて Stosup に戻ってください。</p></div></body></html>"
                                 .to_string(),
-                        );
-                    }
-                    let state = params.get("state").cloned().unwrap_or_default();
-                    let code = params.get("code").cloned().unwrap_or_default();
-                    if state != expected_state || code.is_empty() {
-                        let _ = tx.send(Err(anyhow!("OAuth state の検証に失敗しました")));
-                        return Html(
+                        ),
+                    );
+                }
+
+                // 不正 state または空 code はログイン待機チャネルを消費せず HTTP 400 を返す（CSRF/DoS 防止）
+                if !crate::remote::constant_time_eq(&state, &expected_state) || code.is_empty() {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Html(
                             "<!DOCTYPE html><html lang='ja'><head><meta charset='utf-8'><title>Stosup 認証エラー</title></head>\
                              <body style='font-family:sans-serif;background:#0f172a;color:#f8fafc;display:flex;align-items:center;justify-content:center;height:100vh;margin:0'>\
-                             <div style='text-align:center'><h2>認証検証エラー</h2><p>もう一度 Stosup からやり直してください。</p></div></body></html>"
+                             <div style='text-align:center'><h2>認証検証エラー</h2><p>正規の認証画面から完了してください。</p></div></body></html>"
                                 .to_string(),
-                        );
-                    }
+                        ),
+                    );
+                }
+
+                let mut guard = shared_tx.lock().await;
+                if let Some(tx) = guard.take() {
                     let _ = tx.send(Ok(code));
                 }
-                Html(
-                    "<!DOCTYPE html><html lang='ja'><head><meta charset='utf-8'><title>Stosup 認証完了</title></head>\
-                     <body style='font-family:sans-serif;background:#0f172a;color:#f8fafc;display:flex;align-items:center;justify-content:center;height:100vh;margin:0'>\
-                     <div style='text-align:center;padding:32px;border-radius:16px;background:#1e293b;border:1px solid #334155'>\
-                     <h2 style='color:#38bdf8;margin-top:0'>Stosup との YouTube 連携が完了しました！</h2>\
-                     <p>このブラウザタブを閉じて Stosup アプリにお戻りください。</p></div></body></html>"
-                        .to_string(),
+                (
+                    StatusCode::OK,
+                    Html(
+                        "<!DOCTYPE html><html lang='ja'><head><meta charset='utf-8'><title>Stosup 認証完了</title></head>\
+                         <body style='font-family:sans-serif;background:#0f172a;color:#f8fafc;display:flex;align-items:center;justify-content:center;height:100vh;margin:0'>\
+                         <div style='text-align:center;padding:32px;border-radius:16px;background:#1e293b;border:1px solid #334155'>\
+                         <h2 style='color:#38bdf8;margin-top:0'>Stosup との YouTube 連携が完了しました！</h2>\
+                         <p>このブラウザタブを閉じて Stosup アプリにお戻りください。</p></div></body></html>"
+                            .to_string(),
+                    ),
                 )
             }
         }),
@@ -196,9 +270,7 @@ pub async fn run_oauth_login(db: Arc<Mutex<Database>>) -> Result<YouTubeOAuthSta
     let code = code?;
 
     // 認可コードをトークンへ交換
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(20))
-        .build()?;
+    let client = build_oauth_http_client()?;
     let mut form = vec![
         ("code", code.as_str()),
         ("client_id", client_id.as_str()),
@@ -218,8 +290,13 @@ pub async fn run_oauth_login(db: Arc<Mutex<Database>>) -> Result<YouTubeOAuthSta
         .context("トークン交換リクエストに失敗しました")?;
 
     if !resp.status().is_success() {
+        let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
-        return Err(anyhow!("トークン交換に失敗しました: {}", body));
+        return Err(anyhow!(
+            "トークン交換に失敗しました (HTTP {}): {}",
+            status,
+            summarize_oauth_error_body(&body)
+        ));
     }
 
     let token_res: TokenResponse = resp.json().await?;
@@ -250,9 +327,7 @@ pub async fn get_valid_access_token(db: Arc<Mutex<Database>>) -> Result<String> 
         let cid = guard
             .get_setting("yt_oauth_client_id")?
             .unwrap_or_default();
-        let csec = guard
-            .get_setting("yt_oauth_client_secret")?
-            .unwrap_or_default();
+        let csec = load_oauth_client_secret(&guard)?;
         let tokens = load_tokens(&guard)?;
         (cid, csec, tokens)
     };
@@ -270,9 +345,7 @@ pub async fn get_valid_access_token(db: Arc<Mutex<Database>>) -> Result<String> 
         anyhow!("リフレッシュトークンがありません。設定画面から再度 Google 認証を行ってください。")
     })?;
 
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(20))
-        .build()?;
+    let client = build_oauth_http_client()?;
     let mut form = vec![
         ("client_id", client_id.as_str()),
         ("refresh_token", refresh_token.as_str()),
@@ -284,10 +357,12 @@ pub async fn get_valid_access_token(db: Arc<Mutex<Database>>) -> Result<String> 
 
     let resp = client.post(OAUTH_TOKEN_URL).form(&form).send().await?;
     if !resp.status().is_success() {
+        let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
         return Err(anyhow!(
-            "アクセストークンの自動更新に失敗しました（再認証してください）: {}",
-            body
+            "アクセストークンの自動更新に失敗しました（再認証してください / HTTP {}）: {}",
+            status,
+            summarize_oauth_error_body(&body)
         ));
     }
 
@@ -345,7 +420,7 @@ pub fn open_url_in_browser(url: &str) -> Result<()> {
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x08000000;
-        std::process::Command::new("rundll32")
+        std::process::Command::new(crate::secret_store::windows_system32_exe("rundll32.exe"))
             .args(["url.dll,FileProtocolHandler", safe_url])
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()

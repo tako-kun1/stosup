@@ -239,12 +239,13 @@ class _FirstTimeScreenState extends State<FirstTimeScreen> {
                                       Clipboard.setData(
                                           ClipboardData(text: overlayUrl));
                                       ScaffoldMessenger.of(context)
-                                          .showSnackBar(
-                                        const SnackBar(
-                                          content: Text(
-                                              'ウェルカムカウンター用 OBS URL をコピーしました'),
-                                        ),
-                                      );
+                                        ..hideCurrentSnackBar()
+                                        ..showSnackBar(
+                                          const SnackBar(
+                                            content: Text(
+                                                'ウェルカムカウンター用 OBS URL をコピーしました'),
+                                          ),
+                                        );
                                     },
                                     icon: const Icon(Icons.link, size: 16),
                                     label: const Text('OBS URLコピー'),

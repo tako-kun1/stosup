@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -11,6 +11,7 @@ use tokio::sync::{broadcast, mpsc, Mutex, RwLock, Semaphore};
 
 use crate::backup;
 use crate::db::Database;
+use crate::diagnostics::{self, DiagLogBuffer};
 use crate::engine::media_reaction::{
     build_trigger_event, rule_has_playable_content, MediaCooldownTracker, MediaEvalContext,
 };
@@ -31,17 +32,18 @@ use crate::models::{
     MediaKind, MediaPosition, MediaReactionConfig, MediaReactionRule, MediaTriggerEvent,
     MessageRun, MessageRunKind, ModSavedState, ModScriptLogEntry, MonetizationEventKind,
     MonetizationItem, NgWordRule, ObsActionType, ObsAutomationRule, ObsTriggerType, ObsWsConfig,
-    ObsWsStatus, OnAirReportDto, OverlayConfig, PickedCommentState, PlatformKind, PollConfig,
-    PollState, QueueConfig, QueueEntryStatus, QueueState, RawIncomingComment, ReleaseNotesInfo,
-    RemoteAccessConfig, RemoteAccessStatus, ResolvedYouTubeLive, SavedChannelItem, StreamProfile,
-    StreamProfileSummary, StreamSessionSummary, UserLotteryRequest, UserRecord, WordCounterConfig,
+    ObsWsStatus, OnAirReportDto, OverlayClientStats, OverlayConfig, PickedCommentState,
+    PlatformKind, PollConfig, PollState, QueueConfig, QueueEntryStatus, QueueState,
+    RawIncomingComment, ReleaseNotesInfo, RemoteAccessConfig, RemoteAccessStatus,
+    ResolvedYouTubeLive, SavedChannelItem, StreamProfile, StreamProfileSummary,
+    StreamSessionSummary, UiPreferences, UserLotteryRequest, UserRecord, WordCounterConfig,
 };
 use crate::mods;
 use crate::obs_ws::{ObsIncomingEvent, ObsWsManager};
 use crate::overlay::{
     start_overlay_server, start_overlay_server_with_retry, OverlayServerHandle, OverlaySharedState,
 };
-use crate::platform::{demo, youtube, ProviderConnection};
+use crate::platform::{demo, youtube, youtube_oauth, ProviderConnection};
 use crate::profile;
 use crate::remote;
 use crate::report;
@@ -90,6 +92,45 @@ pub struct AppRuntime {
     pub event_tx: broadcast::Sender<AppEvent>,
     pub comment_tx: mpsc::UnboundedSender<RawIncomingComment>,
     pub launched_after_update: RwLock<bool>,
+    pub started_at_ms: i64,
+    pub diag_log: Arc<DiagLogBuffer>,
+    pub server_restart_count: AtomicU64,
+    pub ui_preferences: RwLock<UiPreferences>,
+}
+
+/// Windows ランナー (C++) と共有する `%APPDATA%\Stosup\window_state.ini` の `enabled` フラグを同期する
+pub fn sync_window_state_ini(data_dir: &Path, remember: bool) {
+    let ini_path = data_dir.join("window_state.ini");
+    let mut kept_lines: Vec<String> = Vec::new();
+    if let Ok(existing) = std::fs::read_to_string(&ini_path) {
+        for raw_line in existing.lines() {
+            let trimmed = raw_line.trim();
+            if trimmed.is_empty()
+                || trimmed.eq_ignore_ascii_case("[window]")
+                || trimmed
+                    .to_ascii_lowercase()
+                    .starts_with("enabled=")
+            {
+                continue;
+            }
+            // ASCII の key=value 行のみ安全に保持（x/y/width/height/maximized 等）
+            if trimmed.contains('=') && trimmed.is_ascii() {
+                kept_lines.push(trimmed.to_string());
+            }
+        }
+    }
+    let mut out = String::from("[Window]\r\n");
+    out.push_str(if remember {
+        "enabled=1\r\n"
+    } else {
+        "enabled=0\r\n"
+    });
+    for line in kept_lines {
+        out.push_str(&line);
+        out.push_str("\r\n");
+    }
+    let _ = std::fs::create_dir_all(data_dir);
+    let _ = std::fs::write(&ini_path, out.as_bytes());
 }
 
 pub fn get_runtime() -> Result<Arc<AppRuntime>> {
@@ -158,6 +199,8 @@ pub async fn initialize_runtime(after_update: bool) -> Result<Arc<AppRuntime>> {
     let initial_obs_ws_cfg = db.get_obs_ws_config()?;
     let initial_hotkeys = db.get_hotkey_bindings()?;
     let initial_active_profile = db.get_active_profile_id()?;
+    let initial_ui_prefs = db.get_ui_preferences()?;
+    sync_window_state_ini(&data_dir, initial_ui_prefs.remember_window_bounds);
 
     let db_arc = Arc::new(Mutex::new(db));
     let overlay_state = Arc::new(OverlaySharedState::new(
@@ -224,6 +267,23 @@ pub async fn initialize_runtime(after_update: bool) -> Result<Arc<AppRuntime>> {
     let obs_cfg_for_auto = initial_obs_ws_cfg.clone();
 
     let has_initial_scripts = initial_script_rt.has_any_scripts();
+    let diag_log = Arc::clone(&overlay_state.diag_log);
+    let initial_port = server_handle
+        .as_ref()
+        .map(|h| h.port)
+        .unwrap_or(overlay_config.port);
+    diag_log.record(
+        "info",
+        "runtime",
+        "initialized",
+        format!(
+            "version={} server_running={} port={} lan={}",
+            crate::updater::CURRENT_APP_VERSION,
+            server_handle.is_some(),
+            initial_port,
+            remote_config.allow_lan_access
+        ),
+    );
     let runtime = Arc::new(AppRuntime {
         db: db_arc,
         db_path,
@@ -265,6 +325,10 @@ pub async fn initialize_runtime(after_update: bool) -> Result<Arc<AppRuntime>> {
         event_tx,
         comment_tx,
         launched_after_update: RwLock::new(after_update),
+        started_at_ms: Utc::now().timestamp_millis(),
+        diag_log,
+        server_restart_count: AtomicU64::new(0),
+        ui_preferences: RwLock::new(initial_ui_prefs),
     });
 
     // バックグラウンドコメント処理ループを開始
@@ -1026,12 +1090,21 @@ impl AppRuntime {
                     let _ = db.set_overlay_config(&cfg);
                     port_changed_cfg = Some(cfg);
                 }
+                self.server_restart_count.fetch_add(1, Ordering::Relaxed);
+                self.diag_log.record(
+                    "info",
+                    "server",
+                    "started_by_feature_flags",
+                    format!("port={} lan={}", handle.port, allow_lan),
+                );
                 *srv_guard = Some(handle);
             }
         } else {
             let mut srv_guard = self.overlay_server.lock().await;
             if let Some(ref mut old) = *srv_guard {
                 old.stop();
+                self.diag_log
+                    .record("info", "server", "stopped_by_feature_flags", "ok");
             }
             *srv_guard = None;
         }
@@ -1434,9 +1507,22 @@ impl AppRuntime {
                 {
                     Ok(new_handle) => {
                         final_cfg.port = new_handle.port;
+                        self.server_restart_count.fetch_add(1, Ordering::Relaxed);
+                        self.diag_log.record(
+                            "info",
+                            "server",
+                            "restarted_by_overlay_config",
+                            format!("port={} lan={}", new_handle.port, allow_lan),
+                        );
                         *srv_guard = Some(new_handle);
                     }
                     Err(bind_err) => {
+                        self.diag_log.record(
+                            "error",
+                            "server",
+                            "bind_failed_overlay_config",
+                            format!("port={} err={}", cfg.port, bind_err),
+                        );
                         // 新設定のバインドに失敗した場合は旧設定で自動ロールバック復旧しサーバー停止残留を防ぐ
                         if let Some((old_port, old_allow_lan)) = prev_binding {
                             if let Ok(recovered) = start_overlay_server_with_retry(
@@ -1446,6 +1532,12 @@ impl AppRuntime {
                             )
                             .await
                             {
+                                self.diag_log.record(
+                                    "warn",
+                                    "server",
+                                    "rollback_recovered",
+                                    format!("port={} lan={}", old_port, old_allow_lan),
+                                );
                                 *srv_guard = Some(recovered);
                             }
                         }
@@ -1551,6 +1643,13 @@ impl AppRuntime {
                     let _ = db.set_overlay_config(&oc);
                     port_changed_cfg = Some(oc);
                 }
+                self.server_restart_count.fetch_add(1, Ordering::Relaxed);
+                self.diag_log.record(
+                    "info",
+                    "server",
+                    "restarted_by_remote_config",
+                    format!("port={} lan={}", new_handle.port, cfg.allow_lan_access),
+                );
                 *srv_guard = Some(new_handle);
             }
         }
@@ -2970,7 +3069,7 @@ impl AppRuntime {
         // DB 復元後に全ランタイム状態・キャッシュ・OBS オーバーレイを再同期
         let (
             overlay_cfg,
-            remote_cfg,
+            mut remote_cfg,
             flags,
             h_rules,
             c_list,
@@ -2987,9 +3086,20 @@ impl AppRuntime {
             active_prof,
         ) = {
             let db = self.db.lock().await;
+            let mut r_cfg = db.get_remote_access_config()?;
+            // バックアップ復元によって無認証 LAN 公開状態になることを防止（安全側へ自動補正）
+            if r_cfg.allow_lan_access
+                && (!r_cfg.require_pin || r_cfg.pin_code.trim().is_empty())
+            {
+                r_cfg.require_pin = true;
+                if r_cfg.pin_code.trim().is_empty() {
+                    r_cfg.pin_code = crate::remote::generate_pin_code();
+                }
+                let _ = db.set_remote_access_config(&r_cfg);
+            }
             (
                 db.get_overlay_config()?,
-                db.get_remote_access_config()?,
+                r_cfg,
                 db.get_feature_flags()?,
                 db.list_highlight_rules()?,
                 db.list_word_counters()?,
@@ -3006,6 +3116,9 @@ impl AppRuntime {
                 db.get_active_profile_id()?,
             )
         };
+        if remote_cfg.pin_code.trim().is_empty() {
+            remote_cfg.pin_code = crate::remote::generate_pin_code();
+        }
 
         *self.remote_config.write().await = remote_cfg.clone();
         self.overlay_state.update_remote_config(remote_cfg).await;
@@ -3424,10 +3537,14 @@ impl AppRuntime {
                 }
                 ModScriptAction::ObsSwitchScene { scene_name } => {
                     if !preview_only && self.obs_ws.is_connected() {
-                        let obs = Arc::clone(&self.obs_ws);
-                        tokio::spawn(async move {
-                            let _ = obs.switch_scene(&scene_name).await;
-                        });
+                        if let Ok(permit) = Arc::clone(&self.obs_pulse_semaphore).try_acquire_owned()
+                        {
+                            let obs = Arc::clone(&self.obs_ws);
+                            tokio::spawn(async move {
+                                let _permit = permit;
+                                let _ = obs.switch_scene(&scene_name).await;
+                            });
+                        }
                     }
                 }
                 ModScriptAction::ObsSetSourceVisible {
@@ -3436,12 +3553,16 @@ impl AppRuntime {
                     visible,
                 } => {
                     if !preview_only && self.obs_ws.is_connected() {
-                        let obs = Arc::clone(&self.obs_ws);
-                        tokio::spawn(async move {
-                            let _ = obs
-                                .set_scene_item_visible(&scene_name, &source_name, Some(visible))
-                                .await;
-                        });
+                        if let Ok(permit) = Arc::clone(&self.obs_pulse_semaphore).try_acquire_owned()
+                        {
+                            let obs = Arc::clone(&self.obs_ws);
+                            tokio::spawn(async move {
+                                let _permit = permit;
+                                let _ = obs
+                                    .set_scene_item_visible(&scene_name, &source_name, Some(visible))
+                                    .await;
+                            });
+                        }
                     }
                 }
                 ModScriptAction::ObsPulseSource {
@@ -3948,5 +4069,367 @@ impl AppRuntime {
             }
             _ => Ok("プレビュー環境を更新しました".to_string()),
         }
+    }
+
+    // ==================== v0.6.2 使い勝手設定・OBS接続数・暗号化診断レポート ====================
+
+    pub async fn get_overlay_client_stats(&self) -> OverlayClientStats {
+        let (running, port) = {
+            let srv = self.overlay_server.lock().await;
+            match srv.as_ref() {
+                Some(h) if h.is_alive() => (true, h.port),
+                _ => (false, self.overlay_state.config.read().await.port),
+            }
+        };
+        self.overlay_state.client_stats(running, port)
+    }
+
+    pub async fn get_ui_preferences(&self) -> UiPreferences {
+        self.ui_preferences.read().await.clone()
+    }
+
+    pub async fn save_ui_preferences(&self, mut prefs: UiPreferences) -> Result<UiPreferences> {
+        prefs.comment_font_scale = match prefs.comment_font_scale.trim() {
+            "sm" | "md" | "lg" => prefs.comment_font_scale.trim().to_string(),
+            _ => "md".to_string(),
+        };
+        {
+            let db = self.db.lock().await;
+            db.set_ui_preferences(&prefs)?;
+        }
+        *self.ui_preferences.write().await = prefs.clone();
+        if let Some(data_dir) = self.db_path.parent() {
+            sync_window_state_ini(data_dir, prefs.remember_window_bounds);
+        }
+        self.diag_log.record(
+            "info",
+            "ui",
+            "preferences_saved",
+            format!(
+                "remember_window={} sidebar_collapsed={} font_scale={} live_sync={}",
+                prefs.remember_window_bounds,
+                prefs.sidebar_collapsed,
+                prefs.comment_font_scale,
+                prefs.overlay_live_sync
+            ),
+        );
+        Ok(prefs)
+    }
+
+    /// 開発者専用公開鍵で暗号化された詳細診断レポートを生成する（個人情報・機密値は一切含めない）
+    pub async fn generate_encrypted_diagnostic_report(
+        &self,
+        client_meta_json: &str,
+    ) -> Result<String> {
+        let now_ms = Utc::now().timestamp_millis();
+        let uptime_sec = ((now_ms - self.started_at_ms).max(0) / 1000) as u64;
+        let diag_id = format!(
+            "DIAG-{}-{}",
+            Utc::now().format("%Y%m%d%H%M%S"),
+            uuid::Uuid::new_v4().simple().to_string()[..6].to_uppercase()
+        );
+
+        let client_stats = self.get_overlay_client_stats().await;
+        let (prod_by_ch, prev_by_ch) = self.overlay_state.channel_breakdown();
+        let overlay_cfg = self.overlay_state.config.read().await.clone();
+        let flags = self.feature_flags.read().await.clone();
+        let remote_cfg = self.remote_config.read().await.clone();
+        let ui_prefs = self.ui_preferences.read().await.clone();
+        let conn_state = self.connection_state.read().await.clone();
+        let obs_cfg = self.obs_ws_config.read().await.clone();
+        let obs_status = self.obs_ws.get_status().await;
+        let installed_mods = self.installed_mods.read().await.clone();
+        let recent_comments_len = self.recent_comments.read().await.len();
+        let highlight_rules_count = self.cached_highlight_rules.read().await.len();
+        let word_counters_count = self.cached_word_counters.read().await.len();
+        let media_rules_count = self.cached_media_rules.read().await.len();
+        let ng_rules_count = self.cached_ng_word_rules.read().await.len();
+        let hotkey_count = self.hotkey_bindings.read().await.len();
+        let queue_entries_count = self.queue_runtime.lock().await.state.entries.len();
+        let poll_active = self.poll_runtime.lock().await.state.is_active;
+        let script_log_count = self.mod_script_runtime.lock().await.list_logs(200).len();
+
+        let (users_total, profiles_count, oauth_summary) = {
+            let db = self.db.lock().await;
+            let u_cnt = db.count_users().unwrap_or(0);
+            let p_cnt = db.list_stream_profiles().map(|v| v.len()).unwrap_or(0);
+            let oauth_val = match youtube_oauth::get_oauth_status(&db) {
+                Ok(st) => serde_json::json!({
+                    "has_client_id": !st.client_id.trim().is_empty(),
+                    "has_client_secret": st.has_client_secret,
+                    "is_authenticated": st.is_authenticated,
+                    "token_expired": st.expires_at_ms.map(|e| e < now_ms).unwrap_or(false),
+                }),
+                Err(_) => serde_json::json!({ "error": "status_unavailable" }),
+            };
+            (u_cnt, p_cnt, oauth_val)
+        };
+
+        // ファイルサイズ集計はブロッキングプール上で安全に実行
+        let db_path = self.db_path.clone();
+        let media_dir = self.media_dir.clone();
+        let (db_size_bytes, db_wal_size_bytes, media_file_count, media_total_bytes) =
+            tokio::task::spawn_blocking(move || {
+                let db_sz = std::fs::metadata(&db_path).map(|m| m.len()).unwrap_or(0);
+                let mut wal_os = db_path.as_os_str().to_os_string();
+                wal_os.push("-wal");
+                let wal_sz = std::fs::metadata(PathBuf::from(wal_os))
+                    .map(|m| m.len())
+                    .unwrap_or(0);
+                let mut m_cnt: u64 = 0;
+                let mut m_bytes: u64 = 0;
+                if let Ok(rd) = std::fs::read_dir(&media_dir) {
+                    for entry in rd.flatten() {
+                        if let Ok(meta) = entry.metadata() {
+                            if meta.is_file() {
+                                m_cnt += 1;
+                                m_bytes = m_bytes.saturating_add(meta.len());
+                            }
+                        }
+                    }
+                }
+                (db_sz, wal_sz, m_cnt, m_bytes)
+            })
+            .await
+            .unwrap_or((0, 0, 0, 0));
+
+        let mods_diag: Vec<serde_json::Value> = installed_mods
+            .iter()
+            .map(|m| {
+                serde_json::json!({
+                    "id": m.id,
+                    "version": m.version,
+                    "enabled": m.enabled,
+                    "has_load_error": m.load_error.is_some(),
+                    "load_error": m.load_error.as_deref().map(diagnostics::sanitize_diag_text),
+                    "reaction_effects": m.reaction_effects.len(),
+                    "overlay_themes": m.overlay_themes.len(),
+                    "custom_overlays": m.custom_overlays.len(),
+                    "logic_scripts": m.logic_scripts.len(),
+                })
+            })
+            .collect();
+
+        let font_family_set_count = [
+            &overlay_cfg.comments_font_family,
+            &overlay_cfg.lottery_font_family,
+            &overlay_cfg.counter_font_family,
+            &overlay_cfg.first_time_font_family,
+            &overlay_cfg.superchat_font_family,
+            &overlay_cfg.poll_font_family,
+            &overlay_cfg.pickup_font_family,
+            &overlay_cfg.queue_font_family,
+            &overlay_cfg.media_font_family,
+        ]
+        .iter()
+        .filter(|s| !s.trim().is_empty())
+        .count();
+
+        let mut visual_keys: Vec<String> = overlay_cfg.visual_styles.keys().cloned().collect();
+        visual_keys.sort();
+
+        // Flutter 側クライアントメタ JSON をサイズ・深度上限付きで安全にサニタイズしながら取り込む
+        const MAX_CLIENT_META_BYTES: usize = 64 * 1024;
+        let safe_client_meta = if client_meta_json.len() > MAX_CLIENT_META_BYTES {
+            serde_json::json!({ "truncated": true, "reason": "client_meta_too_large" })
+        } else {
+            match serde_json::from_str::<serde_json::Value>(client_meta_json) {
+                Ok(v) => sanitize_json_value(v),
+                Err(_) => serde_json::json!({ "parse_error": true }),
+            }
+        };
+
+        let detail = serde_json::json!({
+            "schema_version": 1,
+            "diag_id": diag_id,
+            "app_version": crate::updater::CURRENT_APP_VERSION,
+            "os": std::env::consts::OS,
+            "arch": std::env::consts::ARCH,
+            "started_at_ms": self.started_at_ms,
+            "generated_at_ms": now_ms,
+            "uptime_sec": uptime_sec,
+            "storage": {
+                "db_size_bytes": db_size_bytes,
+                "db_wal_size_bytes": db_wal_size_bytes,
+                "media_file_count": media_file_count,
+                "media_total_bytes": media_total_bytes,
+            },
+            "overlay": {
+                "server_running": client_stats.server_running,
+                "port": client_stats.port,
+                "allow_lan_access": remote_cfg.allow_lan_access,
+                "remote_control_enabled": remote_cfg.remote_control_enabled,
+                "require_pin": remote_cfg.require_pin,
+                "server_restart_count": self.server_restart_count.load(Ordering::Relaxed),
+                "production_clients": client_stats.production_clients,
+                "preview_clients": client_stats.preview_clients,
+                "production_by_channel": prod_by_ch,
+                "preview_by_channel": prev_by_ch,
+                "tx_receiver_count": self.overlay_state.tx.receiver_count(),
+                "preview_tx_receiver_count": self.overlay_state.preview_tx.receiver_count(),
+                "ws_lagged_count": client_stats.ws_lagged_count,
+                "ws_send_timeout_count": client_stats.ws_send_timeout_count,
+                "ws_idle_timeout_count": client_stats.ws_idle_timeout_count,
+                "config_update_count": client_stats.config_update_count,
+                "themes": {
+                    "comments": overlay_cfg.comments_theme,
+                    "superchat": overlay_cfg.superchat_theme,
+                    "pickup": overlay_cfg.pickup_theme,
+                    "poll": overlay_cfg.poll_theme,
+                    "queue": overlay_cfg.queue_theme,
+                    "media": overlay_cfg.media_theme,
+                    "lottery": overlay_cfg.lottery_theme,
+                    "counter": overlay_cfg.counter_theme,
+                    "first_time": overlay_cfg.first_time_theme,
+                },
+                "custom_css_lens": {
+                    "comments": overlay_cfg.comments_custom_css.len(),
+                    "superchat": overlay_cfg.superchat_custom_css.len(),
+                    "pickup": overlay_cfg.pickup_custom_css.len(),
+                    "poll": overlay_cfg.poll_custom_css.len(),
+                    "queue": overlay_cfg.queue_custom_css.len(),
+                    "media": overlay_cfg.media_custom_css.len(),
+                    "lottery": overlay_cfg.lottery_custom_css.len(),
+                    "counter": overlay_cfg.counter_custom_css.len(),
+                    "first_time": overlay_cfg.first_time_custom_css.len(),
+                },
+                "visual_styles_count": overlay_cfg.visual_styles.len(),
+                "visual_styles_keys": visual_keys,
+                "font_family_set_count": font_family_set_count,
+            },
+            "feature_flags": flags,
+            "ui_preferences": ui_prefs,
+            "connection": {
+                "status": format!("{:?}", conn_state.status),
+                "platform": format!("{:?}", conn_state.platform),
+                "mode": format!("{:?}", conn_state.mode),
+                "can_post_chat": conn_state.can_post_chat,
+                "reconnect_attempt": conn_state.reconnect_attempt,
+                "has_error": conn_state.error_message.is_some(),
+                "error_sanitized": conn_state.error_message.as_deref().map(diagnostics::sanitize_diag_text),
+            },
+            "obs_ws": {
+                "enabled": obs_cfg.enabled,
+                "auto_connect": obs_cfg.auto_connect,
+                "connected": obs_status.connected,
+                "connecting": obs_status.connecting,
+                "is_streaming": obs_status.is_streaming,
+                "obs_version": obs_status.obs_version,
+                "scene_count": obs_status.scenes.len(),
+                "rule_count": obs_cfg.rules.len(),
+                "last_error": obs_status.last_error.as_deref().map(diagnostics::sanitize_diag_text),
+            },
+            "oauth": oauth_summary,
+            "counts": {
+                "recent_comments_in_memory": recent_comments_len,
+                "highlight_rules": highlight_rules_count,
+                "word_counters": word_counters_count,
+                "media_rules": media_rules_count,
+                "ng_word_rules": ng_rules_count,
+                "hotkey_bindings": hotkey_count,
+                "profiles": profiles_count,
+                "users_total": users_total,
+                "queue_entries": queue_entries_count,
+                "poll_active": poll_active,
+                "event_tx_receivers": self.event_tx.receiver_count(),
+                "has_active_mod_scripts": self.has_active_mod_scripts.load(Ordering::Relaxed),
+                "mod_script_log_count": script_log_count,
+            },
+            "mods": mods_diag,
+            "diag_logs": self.diag_log.snapshot(),
+            "client_meta": safe_client_meta,
+        });
+
+        diagnostics::format_diagnostic_report(
+            crate::updater::CURRENT_APP_VERSION,
+            &diag_id,
+            &detail,
+        )
+    }
+}
+
+const MAX_DIAG_JSON_DEPTH: usize = 8;
+
+fn sanitize_json_value(v: serde_json::Value) -> serde_json::Value {
+    sanitize_json_value_depth(v, 0)
+}
+
+fn sanitize_json_value_depth(v: serde_json::Value, depth: usize) -> serde_json::Value {
+    if depth >= MAX_DIAG_JSON_DEPTH {
+        return serde_json::Value::String("[DEPTH_LIMIT]".to_string());
+    }
+    match v {
+        serde_json::Value::String(s) => serde_json::Value::String(diagnostics::sanitize_diag_text(&s)),
+        serde_json::Value::Array(arr) => serde_json::Value::Array(
+            arr.into_iter()
+                .take(64)
+                .map(|x| sanitize_json_value_depth(x, depth + 1))
+                .collect(),
+        ),
+        serde_json::Value::Object(map) => {
+            let mut out = serde_json::Map::new();
+            for (k, val) in map.into_iter().take(64) {
+                let lower = k.to_ascii_lowercase();
+                if lower.contains("token")
+                    || lower.contains("secret")
+                    || lower.contains("password")
+                    || lower.contains("pin")
+                    || lower.contains("memo")
+                    || lower.contains("cookie")
+                    || lower.contains("authorization")
+                {
+                    continue;
+                }
+                out.insert(k, sanitize_json_value_depth(val, depth + 1));
+            }
+            serde_json::Value::Object(out)
+        }
+        other => other,
+    }
+}
+
+#[cfg(test)]
+mod state_v062_tests {
+    use super::*;
+
+    #[test]
+    fn test_sync_window_state_ini_preserves_bounds_and_toggles_enabled() {
+        let dir = tempfile::tempdir().unwrap();
+        let ini_path = dir.path().join("window_state.ini");
+        std::fs::write(
+            &ini_path,
+            "[Window]\r\nenabled=1\r\nx=120\r\ny=80\r\nwidth=1440\r\nheight=900\r\nmaximized=0\r\n",
+        )
+        .unwrap();
+
+        sync_window_state_ini(dir.path(), false);
+        let content_off = std::fs::read_to_string(&ini_path).unwrap();
+        assert!(content_off.contains("enabled=0"));
+        assert!(content_off.contains("x=120"));
+        assert!(content_off.contains("width=1440"));
+
+        sync_window_state_ini(dir.path(), true);
+        let content_on = std::fs::read_to_string(&ini_path).unwrap();
+        assert!(content_on.contains("enabled=1"));
+        assert!(content_on.contains("height=900"));
+        assert!(!content_on.contains("enabled=0"));
+    }
+
+    #[test]
+    fn test_sanitize_json_value_strips_sensitive_keys_and_masks_paths() {
+        let input = serde_json::json!({
+            "active_tab": "overlay",
+            "access_token": "should_be_removed",
+            "pin_code": "123456",
+            "user_memo": "private",
+            "note": r"C:\Users\Bob\Desktop\test.txt"
+        });
+        let safe = sanitize_json_value(input);
+        assert!(safe.get("access_token").is_none());
+        assert!(safe.get("pin_code").is_none());
+        assert!(safe.get("user_memo").is_none());
+        assert_eq!(safe["active_tab"], "overlay");
+        assert!(safe["note"].as_str().unwrap().contains(r"C:\Users\<USER>"));
+        assert!(!safe["note"].as_str().unwrap().contains("Bob"));
     }
 }

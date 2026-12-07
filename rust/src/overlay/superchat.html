@@ -266,15 +266,14 @@
   function buildSuperChatCard(it) {
     const card = document.createElement('div');
     card.className = 'sc-card' + (it.is_checked ? ' checked' : '');
-    card.style.setProperty('--tier', it.tier_color || '#e5a93b');
+    card.style.setProperty('--tier', StosupOverlay.safeCssColor(it.tier_color, '#e5a93b'));
 
     const header = document.createElement('div');
     header.className = 'sc-header';
 
     const img = document.createElement('img');
     img.className = 'sc-avatar';
-    img.src = it.user_icon_url || StosupOverlay.fallbackAvatar(it.user_name);
-    img.onerror = () => { img.src = StosupOverlay.fallbackAvatar(it.user_name); };
+    StosupOverlay.applyAvatarImg(img, it.user_icon_url, it.user_name);
 
     const meta = document.createElement('div');
     meta.className = 'sc-meta';

@@ -16,6 +16,8 @@ use crate::models::{
 /// 展開可能なアーカイブの上限（ZIP ボム対策）
 const MAX_ARCHIVE_FILES: usize = 1000;
 const MAX_ARCHIVE_TOTAL_BYTES: u64 = 128 * 1024 * 1024; // 128 MB
+/// `mod.json` マニフェストファイルの最大読み込みサイズ（256 KB）
+const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
 
 /// 許可されているオーバーレイ対象キー一覧
 pub const VALID_OVERLAY_TARGETS: &[&str] = &[
@@ -49,10 +51,58 @@ pub const VALID_SCRIPT_EVENTS: &[&str] = &["comment", "superchat", "first_time",
 
 /// ZIP 導入時に安全のため拒否する実行可能拡張子
 const FORBIDDEN_EXECUTABLE_EXTS: &[&str] = &[
-    "exe", "dll", "bat", "cmd", "ps1", "psm1", "psd1", "vbs", "vbe", "jse", "wsf", "wsh", "msi",
-    "msp", "msix", "appx", "com", "scr", "pif", "cpl", "hta", "jar", "sh", "bash", "zsh", "reg",
-    "inf", "lnk", "sys", "drv", "msc", "chm", "url", "scf", "iso", "vhd", "vhdx", "py", "pyw",
-    "rb", "pl", "xll",
+    "exe",
+    "dll",
+    "bat",
+    "cmd",
+    "ps1",
+    "psm1",
+    "psd1",
+    "vbs",
+    "vbe",
+    "jse",
+    "wsf",
+    "wsh",
+    "msi",
+    "msp",
+    "msix",
+    "appx",
+    "appxbundle",
+    "com",
+    "scr",
+    "pif",
+    "cpl",
+    "hta",
+    "jar",
+    "sh",
+    "bash",
+    "zsh",
+    "reg",
+    "inf",
+    "lnk",
+    "sys",
+    "drv",
+    "msc",
+    "chm",
+    "url",
+    "scf",
+    "iso",
+    "vhd",
+    "vhdx",
+    "py",
+    "pyw",
+    "rb",
+    "pl",
+    "xll",
+    "sct",
+    "wsc",
+    "ocx",
+    "msu",
+    "diagcab",
+    "library-ms",
+    "settingcontent-ms",
+    "mhtml",
+    "mht",
 ];
 
 /// MOD アイコンとして許可する安全なラスター画像拡張子（無効化 MOD からの HTML/SVG 配信を防止）
@@ -224,6 +274,7 @@ pub fn is_safe_relative_asset_path(rel: &str) -> bool {
         || rel.contains('\\')
         || rel.contains('\0')
         || rel.contains(':')
+        || rel.chars().any(|c| matches!(c, '<' | '>' | '"' | '|' | '?' | '*'))
     {
         return false;
     }
@@ -241,8 +292,13 @@ pub fn is_safe_relative_asset_path(rel: &str) -> bool {
                 {
                     return false;
                 }
-                // Windows 予約デバイス名チェック（拡張子を除いたステム部）
-                let stem = s.split('.').next().unwrap_or("").to_ascii_uppercase();
+                // Windows 予約デバイス名チェック（拡張子と末尾空白を除いたステム部）
+                let stem = s
+                    .split('.')
+                    .next()
+                    .unwrap_or("")
+                    .trim_end_matches(' ')
+                    .to_ascii_uppercase();
                 if WINDOWS_RESERVED_NAMES.contains(&stem.as_str()) {
                     return false;
                 }
@@ -252,6 +308,80 @@ pub fn is_safe_relative_asset_path(rel: &str) -> bool {
         }
     }
     has_normal
+}
+
+/// MOD の配布ページ URL を検証・無害化する（公開 HTTPS ホストのみ許可し、localhost/LAN/非HTTPS を遮断）
+pub fn sanitize_mod_homepage(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 512 || trimmed.chars().any(|c| c.is_control()) {
+        return String::new();
+    }
+    let Ok(parsed) = url::Url::parse(trimmed) else {
+        return String::new();
+    };
+    if parsed.scheme() != "https" || !parsed.username().is_empty() || parsed.password().is_some() {
+        return String::new();
+    }
+    let Some(host) = parsed.host() else {
+        return String::new();
+    };
+    match host {
+        url::Host::Domain(dom) => {
+            let lower = dom.to_ascii_lowercase();
+            if lower == "localhost"
+                || lower.ends_with(".localhost")
+                || lower.ends_with(".local")
+                || lower.ends_with(".internal")
+                || !lower.contains('.')
+            {
+                return String::new();
+            }
+        }
+        url::Host::Ipv4(ip) => {
+            if ip.is_loopback()
+                || ip.is_private()
+                || ip.is_link_local()
+                || ip.is_unspecified()
+                || ip.is_broadcast()
+                || ip.is_multicast()
+            {
+                return String::new();
+            }
+        }
+        url::Host::Ipv6(ip) => {
+            let seg0 = ip.segments()[0];
+            let is_ula = (seg0 & 0xfe00) == 0xfc00;
+            let is_link_local = (seg0 & 0xffc0) == 0xfe80;
+            if ip.is_loopback()
+                || ip.is_unspecified()
+                || ip.is_multicast()
+                || is_ula
+                || is_link_local
+            {
+                return String::new();
+            }
+            if let Some(v4) = ip.to_ipv4_mapped() {
+                if v4.is_loopback() || v4.is_private() || v4.is_link_local() || v4.is_unspecified()
+                {
+                    return String::new();
+                }
+            }
+        }
+    }
+    parsed.to_string()
+}
+
+fn read_manifest_bounded(manifest_path: &Path) -> Result<String, String> {
+    let meta = fs::metadata(manifest_path)
+        .map_err(|e| format!("mod.json の情報を取得できませんでした: {}", e))?;
+    if meta.len() > MAX_MANIFEST_BYTES {
+        return Err(format!(
+            "mod.json のサイズが上限（{} KB）を超えています",
+            MAX_MANIFEST_BYTES / 1024
+        ));
+    }
+    fs::read_to_string(manifest_path)
+        .map_err(|e| format!("mod.json を読み込めませんでした: {}", e))
 }
 
 pub fn is_forbidden_executable_path(rel_path: &str) -> bool {
@@ -377,13 +507,13 @@ fn parse_mod_folder(
         );
     }
 
-    let raw_text = match fs::read_to_string(&manifest_path) {
+    let raw_text = match read_manifest_bounded(&manifest_path) {
         Ok(s) => s,
-        Err(e) => {
+        Err(err_msg) => {
             return make_error_mod(
                 folder_name.to_string(),
                 folder_name.to_string(),
-                format!("mod.json を読み込めませんでした: {}", e),
+                err_msg,
             );
         }
     };
@@ -650,6 +780,24 @@ fn parse_mod_folder(
                 continue;
             }
         };
+        match fs::metadata(&safe_script_path) {
+            Ok(meta) if meta.len() > crate::mod_script::MAX_SCRIPT_SOURCE_BYTES as u64 => {
+                validation_errors.push(format!(
+                    "ロジックスクリプト '{}' のファイルサイズが上限（{} KB）を超えています",
+                    sc_id,
+                    crate::mod_script::MAX_SCRIPT_SOURCE_BYTES / 1024
+                ));
+                continue;
+            }
+            Err(e) => {
+                validation_errors.push(format!(
+                    "ロジックスクリプト '{}' ({}) の情報を取得できません: {}",
+                    sc_id, entry, e
+                ));
+                continue;
+            }
+            _ => {}
+        }
         match fs::read_to_string(&safe_script_path) {
             Ok(source) => {
                 if source.len() > crate::mod_script::MAX_SCRIPT_SOURCE_BYTES {
@@ -737,7 +885,7 @@ fn parse_mod_folder(
         author: manifest.author.trim().to_string(),
         description: manifest.description.trim().to_string(),
         min_stosup_version: manifest.min_stosup_version.trim().to_string(),
-        homepage: manifest.homepage.trim().to_string(),
+        homepage: sanitize_mod_homepage(&manifest.homepage),
         license: manifest.license.trim().to_string(),
         icon_url,
         folder_name: folder_name.to_string(),
@@ -813,7 +961,7 @@ pub fn find_mod_directory(mods_dir: &Path, mod_id: &str) -> Option<PathBuf> {
     // まずフォルダ名 == mod_id の高速パスを確認
     let direct = mods_dir.join(mod_id);
     if direct.is_dir() && direct.join("mod.json").is_file() {
-        if let Ok(raw) = fs::read_to_string(direct.join("mod.json")) {
+        if let Ok(raw) = read_manifest_bounded(&direct.join("mod.json")) {
             if let Ok(m) = serde_json::from_str::<RawModManifest>(raw.trim_start_matches('\u{feff}'))
             {
                 if m.id.trim() == mod_id {
@@ -833,7 +981,7 @@ pub fn find_mod_directory(mods_dir: &Path, mod_id: &str) -> Option<PathBuf> {
         if !manifest_path.is_file() {
             continue;
         }
-        if let Ok(raw) = fs::read_to_string(&manifest_path) {
+        if let Ok(raw) = read_manifest_bounded(&manifest_path) {
             if let Ok(m) = serde_json::from_str::<RawModManifest>(raw.trim_start_matches('\u{feff}'))
             {
                 if m.id.trim() == mod_id {
@@ -850,7 +998,8 @@ pub fn resolve_mod_asset_path(mods_dir: &Path, mod_id: &str, rel_path: &str) -> 
     if !is_valid_mod_id(mod_id) {
         return Err(anyhow!("不正な MOD ID です"));
     }
-    let clean_rel = rel_path.trim().trim_start_matches('/');
+    // 前後空白を trim すると Windows 末尾空白偽装パスを誤って正規化してしまうため、先頭スラッシュのみ除去して厳格検証する
+    let clean_rel = rel_path.trim_start_matches('/');
     if !is_safe_relative_asset_path(clean_rel) {
         return Err(anyhow!("不正なアセットパスです"));
     }
@@ -865,7 +1014,7 @@ pub fn resolve_mod_asset_path(mods_dir: &Path, mod_id: &str, rel_path: &str) -> 
     Ok(canon_target)
 }
 
-/// `.stosupmod` / `.zip` アーカイブを検証のうえ `mods_dir/<mod_id>` へ安全に導入する
+/// `.smod` / `.zip` アーカイブを検証のうえ `mods_dir/<mod_id>` へ安全に導入する
 pub fn import_mod_archive(
     mods_dir: &Path,
     archive_path: &Path,
@@ -885,7 +1034,7 @@ pub fn import_mod_archive(
         )
     })?;
     let mut archive = ZipArchive::new(file)
-        .context("有効な ZIP / .stosupmod アーカイブではありません")?;
+        .context("有効な ZIP / .smod アーカイブではありません")?;
 
     if archive.is_empty() {
         return Err(anyhow!("アーカイブが空です"));
@@ -901,7 +1050,11 @@ pub fn import_mod_archive(
     let mut manifest_entry_path: Option<String> = None;
     for i in 0..archive.len() {
         let entry = archive.by_index(i)?;
-        let normalized = entry.name().replace('\\', "/");
+        let entry_name = entry
+            .name()
+            .map_err(|e| anyhow!("アーカイブ内に不正なファイル名があります: {}", e))?
+            .into_owned();
+        let normalized = entry_name.replace('\\', "/");
         if normalized.starts_with("__MACOSX/") || normalized.contains("/__MACOSX/") {
             continue;
         }
@@ -933,7 +1086,17 @@ pub fn import_mod_archive(
 
         for i in 0..archive.len() {
             let mut entry = archive.by_index(i)?;
-            let raw_name = entry.name().replace('\\', "/");
+            let entry_name = entry
+                .name()
+                .map_err(|e| anyhow!("アーカイブ内に不正なファイル名があります: {}", e))?
+                .into_owned();
+            if entry.is_symlink() {
+                return Err(anyhow!(
+                    "安全のためシンボリックリンクを含む MOD アーカイブは導入できません: {}",
+                    entry_name
+                ));
+            }
+            let raw_name = entry_name.replace('\\', "/");
             if raw_name.starts_with("__MACOSX/") || raw_name.contains("/__MACOSX/") {
                 continue;
             }
@@ -1085,21 +1248,25 @@ pub(crate) fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
     for entry in fs::read_dir(src)? {
         let entry = entry?;
         let s = entry.path();
+        let meta = fs::symlink_metadata(&s)?;
+        if meta.file_type().is_symlink() {
+            continue;
+        }
         let d = dst.join(entry.file_name());
-        if s.is_dir() {
+        if meta.is_dir() {
             copy_dir_recursive(&s, &d)?;
-        } else if s.is_file() {
+        } else if meta.is_file() {
             fs::copy(&s, &d)?;
         }
     }
     Ok(())
 }
 
-/// OS のファイル選択ダイアログで `.stosupmod` / `.zip` ファイルを選択する
+/// OS のファイル選択ダイアログで `.smod` / `.zip` ファイルを選択する
 pub fn pick_mod_archive_dialog() -> Option<String> {
     rfd::FileDialog::new()
-        .set_title("導入する Stosup MOD パッケージ (.stosupmod / .zip) を選択")
-        .add_filter("Stosup MOD パッケージ", &["stosupmod", "zip"])
+        .set_title("導入する Stosup MOD パッケージ (.smod / .zip) を選択")
+        .add_filter("Stosup MOD パッケージ", &["smod", "zip"])
         .add_filter("すべてのファイル", &["*"])
         .pick_file()
         .map(|p| p.to_string_lossy().to_string())
@@ -1110,7 +1277,7 @@ pub fn open_mods_folder(mods_dir: &Path) -> Result<()> {
     fs::create_dir_all(mods_dir)?;
     #[cfg(target_os = "windows")]
     {
-        std::process::Command::new("explorer")
+        std::process::Command::new(crate::secret_store::windows_system_root_exe("explorer.exe"))
             .arg(mods_dir)
             .spawn()
             .context("エクスプローラーの起動に失敗しました")?;
@@ -1169,7 +1336,7 @@ mod tests {
     fn test_import_scan_resolve_and_uninstall_mod_zip() {
         let tmp = tempfile::tempdir().unwrap();
         let mods_dir = tmp.path().join("mods");
-        let zip_path = tmp.path().join("sample.stosupmod");
+        let zip_path = tmp.path().join("sample.smod");
 
         let manifest = r#"{
             "schema_version": 1,
@@ -1325,5 +1492,29 @@ mod tests {
             .as_deref()
             .unwrap_or("")
             .contains("構文エラー"));
+    }
+
+    #[test]
+    fn test_mod_security_homepage_and_path_hardening() {
+        // 公開 HTTPS のみ許可し、HTTP / localhost / LAN IP / javascript: を無害化
+        assert_eq!(
+            sanitize_mod_homepage("https://github.com/tako-kun1/stosup"),
+            "https://github.com/tako-kun1/stosup"
+        );
+        assert_eq!(sanitize_mod_homepage("http://example.com/mod"), "");
+        assert_eq!(sanitize_mod_homepage("https://localhost:18765/remote"), "");
+        assert_eq!(sanitize_mod_homepage("https://127.0.0.1/api"), "");
+        assert_eq!(sanitize_mod_homepage("https://192.168.1.10/"), "");
+        assert_eq!(sanitize_mod_homepage("javascript:alert(1)"), "");
+
+        // Windows 予約名（末尾空白付き含む）・禁止文字・実行可能拡張子を遮断
+        assert!(!is_safe_relative_asset_path("CON .png"));
+        assert!(!is_safe_relative_asset_path("AUX.txt"));
+        assert!(!is_safe_relative_asset_path("bad<name>.js"));
+        assert!(!is_safe_relative_asset_path(" effect.js "));
+        assert!(is_forbidden_executable_path("evil.sct"));
+        assert!(is_forbidden_executable_path("evil.msu"));
+        assert!(is_forbidden_executable_path("evil.appxbundle"));
+        assert!(is_forbidden_executable_path("evil.mhtml"));
     }
 }

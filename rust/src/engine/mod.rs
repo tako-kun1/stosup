@@ -16,6 +16,10 @@ use crate::models::MatchMode;
 
 /// コンパイル済み正規表現のキャッシュ（大文字小文字区別あり・なしを分離し `&str` ゼロアロケーション検索に対応）
 const MAX_REGEX_CACHE_ENTRIES: usize = 512;
+const MAX_REGEX_PATTERN_BYTES: usize = 512;
+const MAX_REGEX_COMPILED_SIZE: usize = 256 * 1024;
+const MAX_REGEX_DFA_SIZE: usize = 256 * 1024;
+const MAX_REGEX_NEST_LIMIT: u32 = 32;
 static REGEX_CACHE_CS: Lazy<RwLock<HashMap<String, Option<Arc<Regex>>>>> =
     Lazy::new(|| RwLock::new(HashMap::new()));
 static REGEX_CACHE_CI: Lazy<RwLock<HashMap<String, Option<Arc<Regex>>>>> =
@@ -56,6 +60,9 @@ fn contains_ascii_ignore_case(haystack: &[u8], needle: &[u8]) -> bool {
 
 /// キャッシュからコンパイル済み正規表現を取得する（キャッシュヒット時はヒープ確保なし）
 pub fn get_or_compile_regex(pattern: &str, case_sensitive: bool) -> Option<Arc<Regex>> {
+    if pattern.is_empty() || pattern.len() > MAX_REGEX_PATTERN_BYTES {
+        return None;
+    }
     let cache_lock = if case_sensitive {
         &REGEX_CACHE_CS
     } else {
@@ -70,6 +77,9 @@ pub fn get_or_compile_regex(pattern: &str, case_sensitive: bool) -> Option<Arc<R
 
     let compiled = RegexBuilder::new(pattern)
         .case_insensitive(!case_sensitive)
+        .size_limit(MAX_REGEX_COMPILED_SIZE)
+        .dfa_size_limit(MAX_REGEX_DFA_SIZE)
+        .nest_limit(MAX_REGEX_NEST_LIMIT)
         .build()
         .ok()
         .map(Arc::new);

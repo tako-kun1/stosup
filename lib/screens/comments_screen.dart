@@ -30,6 +30,7 @@ class CommentsScreen extends StatefulWidget {
 class _CommentsScreenState extends State<CommentsScreen> {
   final _urlCtrl = TextEditingController();
   final _searchCtrl = TextEditingController();
+  final _searchFocusNode = FocusNode();
   final _demoUserCtrl = TextEditingController(text: 'テスト視聴者A');
   final _demoMsgCtrl = TextEditingController();
   final _postChatCtrl = TextEditingController();
@@ -39,6 +40,9 @@ class _CommentsScreenState extends State<CommentsScreen> {
   _CommentFilter _filter = _CommentFilter.all;
   String _searchQuery = '';
   bool _autoScroll = true;
+  bool _rightPanelCollapsed = false;
+  bool _isProgrammaticScroll = false;
+  int _unreadWhilePaused = 0;
   int _lastCommentCount = 0;
   String? _lastCommentId;
 
@@ -52,9 +56,28 @@ class _CommentsScreenState extends State<CommentsScreen> {
   List<CommentItem> _cachedFilteredComments = const [];
 
   @override
+  void initState() {
+    super.initState();
+    _scrollCtrl.addListener(_onScrollChanged);
+    widget.controller.registerScreenShortcuts(0, onSearch: _focusSearchField);
+  }
+
+  @override
+  void didUpdateWidget(covariant CommentsScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.unregisterScreenShortcuts(0);
+      widget.controller.registerScreenShortcuts(0, onSearch: _focusSearchField);
+    }
+  }
+
+  @override
   void dispose() {
+    widget.controller.unregisterScreenShortcuts(0);
+    _scrollCtrl.removeListener(_onScrollChanged);
     _urlCtrl.dispose();
     _searchCtrl.dispose();
+    _searchFocusNode.dispose();
     _demoUserCtrl.dispose();
     _demoMsgCtrl.dispose();
     _postChatCtrl.dispose();
@@ -62,21 +85,112 @@ class _CommentsScreenState extends State<CommentsScreen> {
     super.dispose();
   }
 
+  void _focusSearchField() {
+    if (!mounted) return;
+    _searchFocusNode.requestFocus();
+    _searchCtrl.selection = TextSelection(
+      baseOffset: 0,
+      extentOffset: _searchCtrl.text.length,
+    );
+  }
+
+  void _onScrollChanged() {
+    if (!_scrollCtrl.hasClients || _isProgrammaticScroll) return;
+    final pos = _scrollCtrl.position;
+    final distFromBottom = pos.maxScrollExtent - pos.pixels;
+    if (_autoScroll && distFromBottom > 48) {
+      setState(() {
+        _autoScroll = false;
+      });
+    } else if (!_autoScroll && distFromBottom <= 16) {
+      setState(() {
+        _autoScroll = true;
+        _unreadWhilePaused = 0;
+      });
+    }
+  }
+
+  void _jumpToLatest() {
+    setState(() {
+      _autoScroll = true;
+      _unreadWhilePaused = 0;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scrollCtrl.hasClients) return;
+      _isProgrammaticScroll = true;
+      _scrollCtrl
+          .animateTo(
+            _scrollCtrl.position.maxScrollExtent,
+            duration: const Duration(milliseconds: 200),
+            curve: Curves.easeOut,
+          )
+          .whenComplete(() => _isProgrammaticScroll = false);
+    });
+  }
+
   void _maybeScrollToBottom(List<CommentItem> comments) {
     final count = comments.length;
     final lastId = comments.isNotEmpty ? comments.last.id : null;
-    if (_autoScroll && (count != _lastCommentCount || lastId != _lastCommentId)) {
-      _lastCommentCount = count;
-      _lastCommentId = lastId;
+    if (count == _lastCommentCount && lastId == _lastCommentId) {
+      return;
+    }
+    final delta = (count - _lastCommentCount).clamp(0, 999);
+    _lastCommentCount = count;
+    _lastCommentId = lastId;
+
+    if (_autoScroll) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (_scrollCtrl.hasClients) {
-          _scrollCtrl.animateTo(
-            _scrollCtrl.position.maxScrollExtent,
-            duration: const Duration(milliseconds: 180),
-            curve: Curves.easeOut,
-          );
-        }
+        if (!mounted || !_scrollCtrl.hasClients) return;
+        _isProgrammaticScroll = true;
+        _scrollCtrl
+            .animateTo(
+              _scrollCtrl.position.maxScrollExtent,
+              duration: const Duration(milliseconds: 180),
+              curve: Curves.easeOut,
+            )
+            .whenComplete(() => _isProgrammaticScroll = false);
       });
+    } else if (delta > 0) {
+      _unreadWhilePaused += delta;
+    }
+  }
+
+  Future<void> _confirmClearComments(StosupController ctrl) async {
+    final p = context.palette;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Row(
+          children: [
+            Icon(Icons.delete_sweep_outlined, size: 22),
+            SizedBox(width: 8),
+            Text('コメント表示をクリアしますか？'),
+          ],
+        ),
+        content: Text(
+          'トークモニター画面上のコメント表示（${ctrl.comments.length}件）をすべてクリアします。\n'
+          'リスナー名簿・カウント・オンエアレポートの記録は消えません。',
+          style: TextStyle(fontSize: 13, color: p.textSecondary, height: 1.5),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('キャンセル'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: p.danger),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('クリアする'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true && mounted) {
+      setState(() {
+        _unreadWhilePaused = 0;
+        _autoScroll = true;
+      });
+      await ctrl.clearComments();
     }
   }
 
@@ -289,7 +403,8 @@ class _CommentsScreenState extends State<CommentsScreen> {
                     ),
                 ],
               ),
-              if (ctrl.savedChannels.isNotEmpty) ...[
+              if (ctrl.savedChannels.isNotEmpty ||
+                  ctrl.connectionHistory.any((h) => h.isFavorite)) ...[
                 const SizedBox(height: 6),
                 Wrap(
                   spacing: 6,
@@ -297,7 +412,7 @@ class _CommentsScreenState extends State<CommentsScreen> {
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     Text(
-                      '自動検出:',
+                      'クイック接続:',
                       style: TextStyle(
                         fontSize: 11.5,
                         color: p.textSecondary,
@@ -318,6 +433,28 @@ class _CommentsScreenState extends State<CommentsScreen> {
                               },
                       ),
                     ),
+                    ...ctrl.connectionHistory
+                        .where((h) => h.isFavorite)
+                        .take(5)
+                        .map(
+                          (fav) => ActionChip(
+                            visualDensity: VisualDensity.compact,
+                            avatar: Icon(Icons.star, size: 14, color: p.warning),
+                            label: Text(
+                              fav.streamTitle.isNotEmpty
+                                  ? fav.streamTitle
+                                  : fav.streamId,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 11.5),
+                            ),
+                            onPressed: ctrl.isConnecting
+                                ? null
+                                : () {
+                                    _urlCtrl.text = fav.streamId;
+                                    ctrl.connectYouTube(fav.streamId, fav.mode);
+                                  },
+                          ),
+                        ),
                   ],
                 ),
               ],
@@ -396,6 +533,14 @@ class _CommentsScreenState extends State<CommentsScreen> {
                                       fontSize: 14),
                                 ),
                               ),
+                              // コメント文字サイズ切替（小 / 標準 / 大）
+                              _FontScaleSelector(
+                                current: ctrl.uiPreferences.commentFontScale,
+                                onSelected: (scale) => ctrl.updateUiPreferences(
+                                  commentFontScale: scale,
+                                ),
+                              ),
+                              const SizedBox(width: 6),
                               OutlinedButton.icon(
                                 style: OutlinedButton.styleFrom(
                                   visualDensity: VisualDensity.compact,
@@ -413,22 +558,54 @@ class _CommentsScreenState extends State<CommentsScreen> {
                                   style: const TextStyle(fontSize: 12),
                                 ),
                               ),
-                              const SizedBox(width: 8),
-                              Text('自動スクロール',
-                                  style: TextStyle(
-                                      fontSize: 12, color: p.textSecondary)),
-                              Switch(
-                                value: _autoScroll,
-                                onChanged: (v) =>
-                                    setState(() => _autoScroll = v),
+                              const SizedBox(width: 6),
+                              Tooltip(
+                                message: _autoScroll
+                                    ? '自動スクロール ON（上にスクロールすると自動停止）'
+                                    : '自動スクロール 一時停止中',
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text('追従',
+                                        style: TextStyle(
+                                            fontSize: 12,
+                                            color: p.textSecondary)),
+                                    Switch(
+                                      value: _autoScroll,
+                                      onChanged: (v) {
+                                        if (v) {
+                                          _jumpToLatest();
+                                        } else {
+                                          setState(() => _autoScroll = false);
+                                        }
+                                      },
+                                    ),
+                                  ],
+                                ),
                               ),
-                              const SizedBox(width: 4),
                               TextButton.icon(
                                 onPressed: ctrl.comments.isEmpty
                                     ? null
-                                    : ctrl.clearComments,
+                                    : () => _confirmClearComments(ctrl),
                                 icon: const Icon(Icons.delete_sweep, size: 17),
                                 label: const Text('クリア'),
+                              ),
+                              IconButton(
+                                key: const Key('right_panel_toggle'),
+                                tooltip: _rightPanelCollapsed
+                                    ? '右パネルを表示'
+                                    : '右パネルを折りたたむ',
+                                visualDensity: VisualDensity.compact,
+                                onPressed: () => setState(() =>
+                                    _rightPanelCollapsed =
+                                        !_rightPanelCollapsed),
+                                icon: Icon(
+                                  _rightPanelCollapsed
+                                      ? Icons.chevron_left
+                                      : Icons.chevron_right,
+                                  size: 19,
+                                  color: p.textSecondary,
+                                ),
                               ),
                             ],
                           ),
@@ -480,10 +657,11 @@ class _CommentsScreenState extends State<CommentsScreen> {
                                 width: 220,
                                 child: TextField(
                                   controller: _searchCtrl,
+                                  focusNode: _searchFocusNode,
                                   decoration: InputDecoration(
                                     isDense: true,
                                     prefixIcon: const Icon(Icons.search, size: 16),
-                                    hintText: '本文・名前・メモを検索',
+                                    hintText: '本文・名前・メモを検索 (Ctrl+F)',
                                     suffixIcon: _searchQuery.isEmpty
                                         ? null
                                         : IconButton(
@@ -574,68 +752,119 @@ class _CommentsScreenState extends State<CommentsScreen> {
                     Expanded(
                       child: filteredComments.isEmpty
                           ? Center(
-                              child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(Icons.forum_outlined,
-                                      size: 44, color: p.textMuted),
-                                  const SizedBox(height: 10),
-                                  Text(
-                                    ctrl.comments.isEmpty
-                                        ? 'コメントがまだありません'
-                                        : '検索・フィルタ条件に一致するコメントがありません',
-                                    style: TextStyle(
-                                        fontSize: 15, color: p.textSecondary),
-                                  ),
-                                  const SizedBox(height: 4),
-                                  Text(
-                                    ctrl.comments.isEmpty
-                                        ? 'YouTube 配信 URL や @ハンドルを入力するか「デモ配信」ボタンを押すとコメントが表示されます。'
-                                        : 'キーワードやフィルタを「すべて」に戻すと全コメントが表示されます。',
-                                    style: TextStyle(
-                                        fontSize: 12.5, color: p.textMuted),
-                                  ),
-                                ],
+                              child: SingleChildScrollView(
+                                padding: const EdgeInsets.all(20),
+                                child: Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    if (!ctrl.uiPreferences.quickStartDismissed &&
+                                        ctrl.comments.isEmpty &&
+                                        !connected) ...[
+                                      _QuickStartCard(
+                                        onTryDemo: ctrl.isConnecting
+                                            ? null
+                                            : () => ctrl.connectDemo(
+                                                  autoGenerate: true,
+                                                ),
+                                        onOpenOverlay: () =>
+                                            ctrl.navigateToTab(10),
+                                        onOpenSettings: () =>
+                                            ctrl.navigateToTab(14),
+                                        onDismiss: () =>
+                                            ctrl.updateUiPreferences(
+                                          quickStartDismissed: true,
+                                        ),
+                                      ),
+                                      const SizedBox(height: 18),
+                                    ],
+                                    Icon(Icons.forum_outlined,
+                                        size: 40, color: p.textMuted),
+                                    const SizedBox(height: 10),
+                                    Text(
+                                      ctrl.comments.isEmpty
+                                          ? 'コメントがまだありません'
+                                          : '検索・フィルタ条件に一致するコメントがありません',
+                                      style: TextStyle(
+                                          fontSize: 15, color: p.textSecondary),
+                                    ),
+                                    const SizedBox(height: 4),
+                                    Text(
+                                      ctrl.comments.isEmpty
+                                          ? 'YouTube 配信 URL や @ハンドルを入力するか「デモ配信」ボタンを押すとコメントが表示されます。'
+                                          : 'キーワードやフィルタを「すべて」に戻すと全コメントが表示されます。',
+                                      style: TextStyle(
+                                          fontSize: 12.5, color: p.textMuted),
+                                      textAlign: TextAlign.center,
+                                    ),
+                                  ],
+                                ),
                               ),
                             )
-                          : ListView.builder(
-                              controller: _scrollCtrl,
-                              padding: const EdgeInsets.all(12),
-                              itemCount: filteredComments.length,
-                              itemBuilder: (context, idx) {
-                                final c = filteredComments[idx];
-                                final isPicked =
-                                    ctrl.pickedComment.comment?.id == c.id;
-                                return RepaintBoundary(
-                                  key: ValueKey(c.id),
-                                  child: _CommentBubbleCard(
-                                    comment: c,
-                                    showMemo: ctrl
-                                        .featureFlags.userMemoDisplayEnabled,
-                                    pickupEnabled:
-                                        ctrl.featureFlags.pickupEnabled,
-                                    isPicked: isPicked,
-                                    timeLabel: _formatTime(c.timestampMs),
-                                    onPickToggle: () =>
-                                        ctrl.togglePickComment(c),
-                                    onMemoTap: () => _editUserMemo(c),
-                                    onBanTap: () => _confirmBan(c),
-                                    onUnbanTap: () => ctrl.setUserBan(
-                                        c.userId, c.platform, false, ''),
+                          : Stack(
+                              children: [
+                                ListView.builder(
+                                  controller: _scrollCtrl,
+                                  padding: const EdgeInsets.fromLTRB(
+                                      12, 12, 12, 48),
+                                  itemCount: filteredComments.length,
+                                  itemBuilder: (context, idx) {
+                                    final c = filteredComments[idx];
+                                    final isPicked =
+                                        ctrl.pickedComment.comment?.id == c.id;
+                                    return RepaintBoundary(
+                                      key: ValueKey(c.id),
+                                      child: _CommentBubbleCard(
+                                        comment: c,
+                                        showMemo: ctrl.featureFlags
+                                            .userMemoDisplayEnabled,
+                                        pickupEnabled:
+                                            ctrl.featureFlags.pickupEnabled,
+                                        isPicked: isPicked,
+                                        fontScale: ctrl
+                                            .uiPreferences.commentFontScale,
+                                        timeLabel: _formatTime(c.timestampMs),
+                                        onPickToggle: () =>
+                                            ctrl.togglePickComment(c),
+                                        onMemoTap: () => _editUserMemo(c),
+                                        onBanTap: () => _confirmBan(c),
+                                        onUnbanTap: () => ctrl.setUserBan(
+                                            c.userId, c.platform, false, ''),
+                                      ),
+                                    );
+                                  },
+                                ),
+                                if (!_autoScroll)
+                                  Positioned(
+                                    left: 0,
+                                    right: 0,
+                                    bottom: 12,
+                                    child: Center(
+                                      child: FilledButton.icon(
+                                        key: const Key('jump_to_latest_btn'),
+                                        onPressed: _jumpToLatest,
+                                        icon: const Icon(Icons.arrow_downward,
+                                            size: 15),
+                                        label: Text(
+                                          _unreadWhilePaused > 0
+                                              ? '最新へ戻る（新着 $_unreadWhilePaused件）'
+                                              : '最新へ戻る',
+                                        ),
+                                      ),
+                                    ),
                                   ),
-                                );
-                              },
+                              ],
                             ),
                     ),
                   ],
                 ),
               ),
 
-              const VerticalDivider(width: 1),
+              if (!_rightPanelCollapsed) const VerticalDivider(width: 1),
 
-              // 右サイドパネル
-              SizedBox(
-                width: 310,
+              // 右サイドパネル（1クリック折りたたみ対応）
+              if (!_rightPanelCollapsed)
+                SizedBox(
+                  width: 310,
                 child: ListView(
                   padding: const EdgeInsets.all(12),
                   children: [
@@ -1049,12 +1278,14 @@ class _CommentBubbleCard extends StatelessWidget {
     required this.onMemoTap,
     required this.onBanTap,
     required this.onUnbanTap,
+    this.fontScale = 'md',
   });
 
   final CommentItem comment;
   final bool showMemo;
   final bool pickupEnabled;
   final bool isPicked;
+  final String fontScale;
   final String timeLabel;
   final VoidCallback onPickToggle;
   final VoidCallback onMemoTap;
@@ -1064,6 +1295,27 @@ class _CommentBubbleCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
+    final double bodyFontSize;
+    final double nameFontSize;
+    final double emojiSize;
+    final double avatarRadius;
+    switch (fontScale) {
+      case 'sm':
+        bodyFontSize = 12.5;
+        nameFontSize = 11.5;
+        emojiSize = 18;
+        avatarRadius = 15;
+      case 'lg':
+        bodyFontSize = 16.5;
+        nameFontSize = 14.0;
+        emojiSize = 26;
+        avatarRadius = 19;
+      default:
+        bodyFontSize = 14.0;
+        nameFontSize = 12.5;
+        emojiSize = 22;
+        avatarRadius = 17;
+    }
     final isMonetization = comment.eventKind != null;
     final eventAccent = isMonetization
         ? AppTheme.parseCssHex(comment.eventAccentColor, fallback: p.warning)
@@ -1093,7 +1345,7 @@ class _CommentBubbleCard extends StatelessWidget {
             UserAvatar(
               name: comment.userName,
               iconUrl: comment.userIconUrl,
-              radius: 17,
+              radius: avatarRadius,
             ),
             const SizedBox(width: 10),
             Expanded(
@@ -1130,7 +1382,7 @@ class _CommentBubbleCard extends StatelessWidget {
                                 style: TextStyle(
                                   color: fg.withValues(alpha: 0.9),
                                   fontWeight: FontWeight.bold,
-                                  fontSize: 12.5,
+                                  fontSize: nameFontSize,
                                 ),
                               ),
                               if (showMemo && comment.userMemo.isNotEmpty)
@@ -1255,10 +1507,10 @@ class _CommentBubbleCard extends StatelessWidget {
                     RichCommentText(
                       message: comment.message,
                       runs: comment.messageRuns,
-                      emojiSize: 22,
+                      emojiSize: emojiSize,
                       style: TextStyle(
                         color: fg,
-                        fontSize: 14,
+                        fontSize: bodyFontSize,
                         height: 1.4,
                       ),
                     ),
@@ -1268,6 +1520,220 @@ class _CommentBubbleCard extends StatelessWidget {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// トークモニター用コンパクト文字サイズ切替（小 / 標準 / 大）
+class _FontScaleSelector extends StatelessWidget {
+  const _FontScaleSelector({
+    required this.current,
+    required this.onSelected,
+  });
+
+  final String current;
+  final ValueChanged<String> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    const options = [
+      ('sm', '小'),
+      ('md', '標準'),
+      ('lg', '大'),
+    ];
+    return Tooltip(
+      message: 'コメント表示の文字サイズ',
+      child: Container(
+        decoration: BoxDecoration(
+          color: p.inputBg,
+          borderRadius: BorderRadius.circular(6),
+          border: Border.all(color: p.border),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: options.map((opt) {
+            final selected = current == opt.$1;
+            return InkWell(
+              key: Key('font_scale_${opt.$1}'),
+              borderRadius: BorderRadius.circular(5),
+              onTap: () => onSelected(opt.$1),
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
+                decoration: BoxDecoration(
+                  color: selected
+                      ? p.accent.withValues(alpha: 0.18)
+                      : Colors.transparent,
+                  borderRadius: BorderRadius.circular(5),
+                ),
+                child: Text(
+                  opt.$2,
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                    color: selected ? p.accent : p.textSecondary,
+                  ),
+                ),
+              ),
+            );
+          }).toList(),
+        ),
+      ),
+    );
+  }
+}
+
+/// 初回利用時のかんたん 3 ステップ導入カード（絵文字なし・Material Icons のみ）
+class _QuickStartCard extends StatelessWidget {
+  const _QuickStartCard({
+    required this.onTryDemo,
+    required this.onOpenOverlay,
+    required this.onOpenSettings,
+    required this.onDismiss,
+  });
+
+  final VoidCallback? onTryDemo;
+  final VoidCallback onOpenOverlay;
+  final VoidCallback onOpenSettings;
+  final VoidCallback onDismiss;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 640),
+      child: Card(
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(Icons.rocket_launch_outlined, color: p.accent, size: 20),
+                  const SizedBox(width: 8),
+                  const Expanded(
+                    child: Text(
+                      'はじめてのかんたん 3 ステップ',
+                      style: TextStyle(
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                  ),
+                  TextButton.icon(
+                    key: const Key('dismiss_quick_start_btn'),
+                    onPressed: onDismiss,
+                    icon: const Icon(Icons.close, size: 15),
+                    label: const Text('非表示'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 10,
+                runSpacing: 10,
+                children: [
+                  _QuickStartStepTile(
+                    step: 'STEP 1',
+                    icon: Icons.live_tv_outlined,
+                    title: '配信に接続 / デモ確認',
+                    desc: 'YouTube URL を入力するか、まずはデモ配信で動作をお試しください。',
+                    actionLabel: 'デモ配信で試す',
+                    onAction: onTryDemo,
+                  ),
+                  _QuickStartStepTile(
+                    step: 'STEP 2',
+                    icon: Icons.brush_outlined,
+                    title: 'OBS にオーバーレイ配置',
+                    desc: 'オーバーレイスタジオから URL をコピーし OBS ブラウザソースへ貼ります。',
+                    actionLabel: 'オーバーレイへ',
+                    onAction: onOpenOverlay,
+                  ),
+                  _QuickStartStepTile(
+                    step: 'STEP 3',
+                    icon: Icons.tune,
+                    title: '使う機能だけ ON に調整',
+                    desc: '設定画面や各画面右上のスイッチで企画に合わせて ON/OFF できます。',
+                    actionLabel: '設定を開く',
+                    onAction: onOpenSettings,
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _QuickStartStepTile extends StatelessWidget {
+  const _QuickStartStepTile({
+    required this.step,
+    required this.icon,
+    required this.title,
+    required this.desc,
+    required this.actionLabel,
+    required this.onAction,
+  });
+
+  final String step;
+  final IconData icon;
+  final String title;
+  final String desc;
+  final String actionLabel;
+  final VoidCallback? onAction;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    return Container(
+      width: 192,
+      padding: const EdgeInsets.all(11),
+      decoration: BoxDecoration(
+        color: p.subtleBg.withValues(alpha: 0.55),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: p.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(icon, size: 16, color: p.accent),
+              const SizedBox(width: 6),
+              Text(
+                step,
+                style: TextStyle(
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w700,
+                  color: p.accent,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            title,
+            style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold),
+          ),
+          const SizedBox(height: 4),
+          Text(
+            desc,
+            style: TextStyle(fontSize: 11.5, color: p.textSecondary, height: 1.4),
+          ),
+          const SizedBox(height: 8),
+          OutlinedButton(
+            style: OutlinedButton.styleFrom(
+              visualDensity: VisualDensity.compact,
+            ),
+            onPressed: onAction,
+            child: Text(actionLabel, style: const TextStyle(fontSize: 11.5)),
+          ),
+        ],
       ),
     );
   }

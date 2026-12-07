@@ -52,9 +52,11 @@ class _SuperchatScreenState extends State<SuperchatScreen> {
 
   void _copyUrl(String url, String label) {
     Clipboard.setData(ClipboardData(text: url));
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('$label の OBS 用 URL をコピーしました')),
-    );
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(content: Text('$label の OBS 用 URL をコピーしました')),
+      );
   }
 
   CommentItem _toCommentItem(MonetizationItem it) {

@@ -319,8 +319,7 @@
 
       const img = document.createElement('img');
       img.className = 'winner-avatar';
-      img.src = w.user_icon_url || StosupOverlay.fallbackAvatar(w.user_name);
-      img.onerror = () => { img.src = StosupOverlay.fallbackAvatar(w.user_name); };
+      StosupOverlay.applyAvatarImg(img, w.user_icon_url, w.user_name);
 
       const name = document.createElement('div');
       name.className = 'winner-name';

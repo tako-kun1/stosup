@@ -161,6 +161,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   BigInt dco_decode_box_autoadd_u_64(dynamic raw);
 
   @protected
+  UiPreferences dco_decode_box_autoadd_ui_preferences(dynamic raw);
+
+  @protected
   UserLotteryRequest dco_decode_box_autoadd_user_lottery_request(dynamic raw);
 
   @protected
@@ -545,6 +548,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<WordCounterConfig>? dco_decode_opt_list_word_counter_config(dynamic raw);
 
   @protected
+  OverlayClientStats dco_decode_overlay_client_stats(dynamic raw);
+
+  @protected
   OverlayConfig dco_decode_overlay_config(dynamic raw);
 
   @protected
@@ -635,6 +641,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   int dco_decode_u_8(dynamic raw);
+
+  @protected
+  UiPreferences dco_decode_ui_preferences(dynamic raw);
 
   @protected
   void dco_decode_unit(dynamic raw);
@@ -834,6 +843,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   BigInt sse_decode_box_autoadd_u_64(SseDeserializer deserializer);
+
+  @protected
+  UiPreferences sse_decode_box_autoadd_ui_preferences(
+    SseDeserializer deserializer,
+  );
 
   @protected
   UserLotteryRequest sse_decode_box_autoadd_user_lottery_request(
@@ -1342,6 +1356,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  OverlayClientStats sse_decode_overlay_client_stats(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   OverlayConfig sse_decode_overlay_config(SseDeserializer deserializer);
 
   @protected
@@ -1450,6 +1469,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   int sse_decode_u_8(SseDeserializer deserializer);
+
+  @protected
+  UiPreferences sse_decode_ui_preferences(SseDeserializer deserializer);
 
   @protected
   void sse_decode_unit(SseDeserializer deserializer);
@@ -1707,6 +1729,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_box_autoadd_u_64(BigInt self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_box_autoadd_ui_preferences(
+    UiPreferences self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_box_autoadd_user_lottery_request(
@@ -2339,6 +2367,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_overlay_client_stats(
+    OverlayClientStats self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_overlay_config(OverlayConfig self, SseSerializer serializer);
 
   @protected
@@ -2475,6 +2509,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_u_8(int self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_ui_preferences(UiPreferences self, SseSerializer serializer);
 
   @protected
   void sse_encode_unit(void self, SseSerializer serializer);

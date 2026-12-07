@@ -65,7 +65,7 @@ fn replace_pattern_in_text(text: &str, rule: &NgWordRule) -> Option<String> {
         }
         MatchMode::Regex => {
             if let Some(re) = get_or_compile_regex(pattern, rule.case_sensitive) {
-                if let Cow::Owned(replaced) = re.replace_all(text, repl) {
+                if let Cow::Owned(replaced) = re.replace_all(text, regex::NoExpand(repl)) {
                     return Some(replaced);
                 }
             }
@@ -278,5 +278,19 @@ mod tests {
         ];
         let res_prio = evaluate_ng_words("これは badword です", &[], &priority_rules);
         assert!(res_prio.drop_everywhere);
+    }
+
+    #[test]
+    fn test_ng_word_regex_no_expand_dollar_and_pattern_size_limit() {
+        let mut r = mk_rule(r"secret\d+", MatchMode::Regex, NgWordAction::MaskText);
+        r.replacement = "$0$0".to_string();
+        let res = evaluate_ng_words("my secret123 token", &[], &[r]);
+        assert!(res.masked);
+        // Regex 置換でも $0 が展開されずそのままリテラル置換されること
+        assert_eq!(res.message, "my $0$0 token");
+
+        // 512 バイト超の巨大正規表現パターンは安全に拒否されること
+        let huge_pat = "a".repeat(600);
+        assert!(get_or_compile_regex(&huge_pat, false).is_none());
     }
 }

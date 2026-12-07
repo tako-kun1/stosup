@@ -1,9 +1,13 @@
 use std::cmp::Ordering;
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
 use futures_util::StreamExt;
+use once_cell::sync::Lazy;
 use semver::Version;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -15,6 +19,15 @@ use crate::models::{ReleaseNotesInfo, UpdateDownloadProgress, UpdateInfo};
 pub const GITHUB_REPO_OWNER: &str = "tako-kun1";
 pub const GITHUB_REPO_NAME: &str = "stosup";
 pub const CURRENT_APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// ダウンロードを許可するインストーラー最大サイズ（512 MB）
+const MAX_INSTALLER_DOWNLOAD_BYTES: u64 = 512 * 1024 * 1024;
+/// SHA-256 チェックサムファイルの最大サイズ（1 MB）
+const MAX_CHECKSUM_BYTES: usize = 1024 * 1024;
+
+/// ダウンロード＋SHA-256 検証を通過したインストーラーのみを登録するレジストリ（任意ファイル実行・TOCTOU 差し替え防止）
+static VERIFIED_INSTALLERS: Lazy<Mutex<HashMap<PathBuf, String>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
 
 /// アプリ本体に同梱された CHANGELOG.md（オフライン時のフォールバックに使用）
 const BUNDLED_CHANGELOG: &str = include_str!("../../CHANGELOG.md");
@@ -42,6 +55,7 @@ struct GitHubAsset {
 
 fn github_client(timeout_secs: u64) -> Result<reqwest::Client> {
     reqwest::Client::builder()
+        .https_only(true)
         .user_agent(format!("Stosup/{}", CURRENT_APP_VERSION))
         .timeout(Duration::from_secs(timeout_secs))
         .build()
@@ -185,7 +199,33 @@ fn build_update_info_from_release(
         installer_url,
         installer_name,
         checksum_url,
-        html_url: release.html_url.clone(),
+        html_url: sanitize_release_html_url(&release.html_url),
+    }
+}
+
+fn sanitize_release_html_url(raw: &str) -> String {
+    let fallback = format!(
+        "https://github.com/{}/{}/releases",
+        GITHUB_REPO_OWNER, GITHUB_REPO_NAME
+    );
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control()) {
+        return fallback;
+    }
+    let Ok(parsed) = url::Url::parse(trimmed) else {
+        return fallback;
+    };
+    let expected_prefix = format!("/{}/{}/", GITHUB_REPO_OWNER, GITHUB_REPO_NAME);
+    if parsed.scheme() == "https"
+        && parsed.host_str().map(|h| h.eq_ignore_ascii_case("github.com")).unwrap_or(false)
+        && parsed.port().is_none()
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+        && parsed.path().starts_with(&expected_prefix)
+    {
+        parsed.to_string()
+    } else {
+        fallback
     }
 }
 
@@ -308,60 +348,122 @@ pub async fn check_for_updates(include_prerelease: bool) -> Result<UpdateInfo> {
     ))
 }
 
-/// アップデート配布元 URL が GitHub 公式の安全な HTTPS ホストかを検証する
-fn validate_trusted_release_url(raw: &str) -> Result<url::Url> {
-    let parsed = url::Url::parse(raw.trim()).context("アップデート URL の形式が不正です")?;
+/// アップデート配布元 URL が公式リポジトリの安全な HTTPS URL かを厳格検証する
+/// - `allow_cdn == false`: 初期 URL。自リポジトリ (`github.com/{OWNER}/{REPO}/releases/download/...`) のみ許可
+/// - `allow_cdn == true`: リダイレクト先。自リポジトリに加え GitHub Releases CDN の完全ホスト一致のみ許可
+fn validate_trusted_release_url(raw: &str, allow_cdn: bool) -> Result<url::Url> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control()) {
+        return Err(anyhow!("アップデート URL の形式が不正です"));
+    }
+    let parsed = url::Url::parse(trimmed).context("アップデート URL の形式が不正です")?;
     if parsed.scheme() != "https" {
         return Err(anyhow!("アップデート取得は HTTPS 通信のみ許可されています"));
+    }
+    if parsed.port().is_some() || !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(anyhow!("アップデート URL に不正なポートまたは認証情報が含まれています"));
     }
     let host = parsed
         .host_str()
         .unwrap_or("")
         .to_ascii_lowercase();
-    let trusted = host == "github.com"
-        || host == "api.github.com"
-        || host == "objects.githubusercontent.com"
-        || host == "release-assets.githubusercontent.com"
-        || host.ends_with(".githubusercontent.com");
-    if !trusted {
+
+    let repo_download_prefix = format!(
+        "/{}/{}/releases/download/",
+        GITHUB_REPO_OWNER, GITHUB_REPO_NAME
+    );
+    let is_official_repo_download =
+        host == "github.com" && parsed.path().starts_with(&repo_download_prefix);
+    let is_official_release_cdn = allow_cdn
+        && matches!(
+            host.as_str(),
+            "objects.githubusercontent.com" | "release-assets.githubusercontent.com"
+        );
+
+    if !is_official_repo_download && !is_official_release_cdn {
         return Err(anyhow!(
-            "信頼された配布元（GitHub）以外のアップデート URL は許可されていません: {}",
+            "信頼された公式リリース配布元以外のアップデート URL は許可されていません: {}",
             host
         ));
     }
     Ok(parsed)
 }
 
-/// インストーラーをダウンロードし、チェックサムがある場合は厳格（Fail-Closed）に SHA-256 を検証する
+/// インストーラーファイル名を ASCII 安全文字種と `.msi`/`.exe` 拡張子に厳格制限する
+fn validate_installer_filename(raw: &str) -> Result<String> {
+    let name = raw.trim();
+    if name.len() < 5 || name.len() > 128 {
+        return Err(anyhow!("インストーラーファイル名の長さが不正です"));
+    }
+    if name.starts_with('.') || name.starts_with('-') || name.ends_with('.') || name.contains("..") {
+        return Err(anyhow!("インストーラーファイル名に不正な文字が含まれています"));
+    }
+    if !name
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return Err(anyhow!(
+            "インストーラーファイル名に使用できない文字が含まれています: {}",
+            name
+        ));
+    }
+    let lower = name.to_ascii_lowercase();
+    if !(lower.ends_with(".msi") || lower.ends_with(".exe")) {
+        return Err(anyhow!(
+            "インストーラーファイルは .msi または .exe のみ許可されています: {}",
+            name
+        ));
+    }
+    Ok(name.to_string())
+}
+
+fn sha256_file_sync(path: &Path) -> Result<String> {
+    let mut f = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+/// インストーラーをダウンロードし、必須の SHA-256 チェックサムを厳格（Fail-Closed）に検証する
 pub async fn download_installer(
     installer_url: &str,
     installer_name: &str,
     checksum_url: Option<&str>,
     mut on_progress: impl FnMut(UpdateDownloadProgress),
 ) -> Result<String> {
-    let validated_installer_url = validate_trusted_release_url(installer_url)?;
-    let validated_checksum_url = match checksum_url {
-        Some(cs) if !cs.trim().is_empty() => Some(validate_trusted_release_url(cs)?),
-        _ => None,
-    };
+    let validated_installer_url = validate_trusted_release_url(installer_url, false)?;
+    let cs_raw = checksum_url
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            anyhow!(
+                "このリリースには SHA-256 チェックサムが含まれていないため、安全のため自動ダウンロードを中止しました"
+            )
+        })?;
+    let validated_checksum_url = validate_trusted_release_url(cs_raw, false)?;
+    let safe_name = validate_installer_filename(installer_name)?;
 
-    let temp_dir = std::env::temp_dir().join("StosupUpdate");
+    // 予測不能なランダム一時ディレクトリへ保存し、固定パスへの事前配置ハイジャックを防止
+    let temp_dir = std::env::temp_dir().join(format!("StosupUpdate-{}", uuid::Uuid::new_v4()));
     tokio::fs::create_dir_all(&temp_dir).await?;
-    let safe_name = PathBuf::from(installer_name)
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("Stosup-x64.msi")
-        .to_string();
     let dest_path = temp_dir.join(&safe_name);
 
     let client = reqwest::Client::builder()
+        .https_only(true)
         .user_agent(format!("Stosup/{}", CURRENT_APP_VERSION))
         .timeout(Duration::from_secs(300))
         .redirect(reqwest::redirect::Policy::custom(|attempt| {
             if attempt.previous().len() >= 10 {
                 return attempt.error("リダイレクト回数が上限を超えました");
             }
-            if validate_trusted_release_url(attempt.url().as_str()).is_err() {
+            if validate_trusted_release_url(attempt.url().as_str(), true).is_err() {
                 return attempt.error("信頼された配布元以外へのリダイレクトを拒否しました");
             }
             attempt.follow()
@@ -374,6 +476,7 @@ pub async fn download_installer(
         .await
         .context("インストーラーのダウンロード開始に失敗しました")?;
     if !resp.status().is_success() {
+        let _ = tokio::fs::remove_dir_all(&temp_dir).await;
         return Err(anyhow!(
             "インストーラーのダウンロードに失敗しました (HTTP {})",
             resp.status()
@@ -381,6 +484,16 @@ pub async fn download_installer(
     }
 
     let total_bytes = resp.content_length();
+    if let Some(len) = total_bytes {
+        if len > MAX_INSTALLER_DOWNLOAD_BYTES {
+            let _ = tokio::fs::remove_dir_all(&temp_dir).await;
+            return Err(anyhow!(
+                "インストーラーのサイズが上限（{} MB）を超えています",
+                MAX_INSTALLER_DOWNLOAD_BYTES / (1024 * 1024)
+            ));
+        }
+    }
+
     let mut file = tokio::fs::File::create(&dest_path).await?;
     let mut stream = resp.bytes_stream();
     let mut hasher = Sha256::new();
@@ -395,10 +508,25 @@ pub async fn download_installer(
     });
 
     while let Some(chunk) = stream.next().await {
-        let chunk = chunk.context("ダウンロード中に通信が中断されました")?;
+        let chunk = match chunk {
+            Ok(c) => c,
+            Err(e) => {
+                drop(file);
+                let _ = tokio::fs::remove_dir_all(&temp_dir).await;
+                return Err(e).context("ダウンロード中に通信が中断されました");
+            }
+        };
+        downloaded = downloaded.saturating_add(chunk.len() as u64);
+        if downloaded > MAX_INSTALLER_DOWNLOAD_BYTES {
+            drop(file);
+            let _ = tokio::fs::remove_dir_all(&temp_dir).await;
+            return Err(anyhow!(
+                "インストーラーのサイズが上限（{} MB）を超えたため中止しました",
+                MAX_INSTALLER_DOWNLOAD_BYTES / (1024 * 1024)
+            ));
+        }
         hasher.update(&chunk);
         file.write_all(&chunk).await?;
-        downloaded += chunk.len() as u64;
         on_progress(UpdateDownloadProgress {
             downloaded_bytes: downloaded,
             total_bytes,
@@ -410,60 +538,89 @@ pub async fn download_installer(
     file.flush().await?;
     drop(file);
 
-    // SHA-256 チェックサム検証（Fail-Closed: チェックサム URL があるのに検証完了できない場合は破損/改ざん防止のため中断）
-    if let Some(cs_url) = validated_checksum_url {
-        on_progress(UpdateDownloadProgress {
-            downloaded_bytes: downloaded,
-            total_bytes,
-            status: "verifying".to_string(),
-            file_path: None,
-            error: None,
-        });
+    // SHA-256 チェックサム検証（Fail-Closed 必須）
+    on_progress(UpdateDownloadProgress {
+        downloaded_bytes: downloaded,
+        total_bytes,
+        status: "verifying".to_string(),
+        file_path: None,
+        error: None,
+    });
 
-        let actual_hash = format!("{:x}", hasher.finalize());
-        let cs_resp = match client.get(cs_url).send().await {
-            Ok(r) if r.status().is_success() => r,
-            Ok(r) => {
-                let _ = tokio::fs::remove_file(&dest_path).await;
-                return Err(anyhow!(
-                    "SHA-256 チェックサムファイルの取得に失敗しました (HTTP {})",
-                    r.status()
-                ));
-            }
+    let actual_hash = format!("{:x}", hasher.finalize());
+    let cs_resp = match client.get(validated_checksum_url).send().await {
+        Ok(r) if r.status().is_success() => r,
+        Ok(r) => {
+            let _ = tokio::fs::remove_dir_all(&temp_dir).await;
+            return Err(anyhow!(
+                "SHA-256 チェックサムファイルの取得に失敗しました (HTTP {})",
+                r.status()
+            ));
+        }
+        Err(e) => {
+            let _ = tokio::fs::remove_dir_all(&temp_dir).await;
+            return Err(anyhow!(
+                "SHA-256 チェックサムファイルの取得に失敗しました: {}",
+                e
+            ));
+        }
+    };
+    let mut cs_bytes = Vec::new();
+    let mut cs_stream = cs_resp.bytes_stream();
+    while let Some(chunk) = cs_stream.next().await {
+        let chunk = match chunk {
+            Ok(c) => c,
             Err(e) => {
-                let _ = tokio::fs::remove_file(&dest_path).await;
-                return Err(anyhow!(
-                    "SHA-256 チェックサムファイルの取得に失敗しました: {}",
-                    e
-                ));
-            }
-        };
-        let cs_text = match cs_resp.text().await {
-            Ok(t) => t,
-            Err(e) => {
-                let _ = tokio::fs::remove_file(&dest_path).await;
+                let _ = tokio::fs::remove_dir_all(&temp_dir).await;
                 return Err(anyhow!(
                     "SHA-256 チェックサムファイルの読み取りに失敗しました: {}",
                     e
                 ));
             }
         };
-        let Some(expected_hash) = parse_sha256_for_file(&cs_text, &safe_name) else {
-            let _ = tokio::fs::remove_file(&dest_path).await;
+        if cs_bytes.len().saturating_add(chunk.len()) > MAX_CHECKSUM_BYTES {
+            let _ = tokio::fs::remove_dir_all(&temp_dir).await;
+            return Err(anyhow!("SHA-256 チェックサムファイルが上限サイズを超えています"));
+        }
+        cs_bytes.extend_from_slice(&chunk);
+    }
+    let cs_text = match String::from_utf8(cs_bytes) {
+        Ok(t) => t,
+        Err(e) => {
+            let _ = tokio::fs::remove_dir_all(&temp_dir).await;
             return Err(anyhow!(
-                "SHA-256 チェックサム一覧に対象ファイル ({}) が見つかりませんでした",
-                safe_name
-            ));
-        };
-        if !actual_hash.eq_ignore_ascii_case(&expected_hash) {
-            let _ = tokio::fs::remove_file(&dest_path).await;
-            return Err(anyhow!(
-                "インストーラーの SHA-256 検証に失敗しました（ファイルが破損している可能性があります）"
+                "SHA-256 チェックサムファイルが有効な UTF-8 ではありません: {}",
+                e
             ));
         }
+    };
+    let Some(expected_hash) = parse_sha256_for_file(&cs_text, &safe_name) else {
+        let _ = tokio::fs::remove_dir_all(&temp_dir).await;
+        return Err(anyhow!(
+            "SHA-256 チェックサム一覧に対象ファイル ({}) が見つかりませんでした",
+            safe_name
+        ));
+    };
+    if expected_hash.len() != 64 || !expected_hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+        let _ = tokio::fs::remove_dir_all(&temp_dir).await;
+        return Err(anyhow!("SHA-256 チェックサム形式が不正です"));
+    }
+    if !actual_hash.eq_ignore_ascii_case(&expected_hash) {
+        let _ = tokio::fs::remove_dir_all(&temp_dir).await;
+        return Err(anyhow!(
+            "インストーラーの SHA-256 検証に失敗しました（ファイルが破損している可能性があります）"
+        ));
     }
 
-    let path_str = dest_path.to_string_lossy().to_string();
+    let canon_dest = std::fs::canonicalize(&dest_path).unwrap_or_else(|_| dest_path.clone());
+    if let Ok(mut reg) = VERIFIED_INSTALLERS.lock() {
+        if reg.len() > 16 {
+            reg.clear();
+        }
+        reg.insert(canon_dest.clone(), actual_hash);
+    }
+
+    let path_str = canon_dest.to_string_lossy().to_string();
     on_progress(UpdateDownloadProgress {
         downloaded_bytes: downloaded,
         total_bytes,
@@ -475,65 +632,92 @@ pub async fn download_installer(
     Ok(path_str)
 }
 
-/// ダウンロード済みの Windows インストーラー（.msi / .exe）を起動する
+/// ダウンロード＋SHA-256 検証済みの Windows インストーラー（.msi / .exe）のみを起動する
 pub fn launch_installer(installer_path: &str, silent: bool) -> Result<()> {
     let path = PathBuf::from(installer_path);
-    if !path.exists() {
+    if !path.is_file() {
         return Err(anyhow!(
             "インストーラーファイルが見つかりません: {}",
             installer_path
         ));
     }
+    let canon_path = std::fs::canonicalize(&path)
+        .context("インストーラーパスの正規化に失敗しました")?;
 
-    let is_msi = path
+    // 1. 事前に download_installer で SHA-256 検証・登録済みのパスのみ起動を許可
+    let expected_hash = VERIFIED_INSTALLERS
+        .lock()
+        .ok()
+        .and_then(|reg| reg.get(&canon_path).cloned())
+        .ok_or_else(|| {
+            anyhow!("セキュリティ保護のため、Stosup により検証されていないインストーラーは起動できません")
+        })?;
+
+    // 2. 起動直前に SHA-256 を再計算して TOCTOU 差し替えを検知
+    let current_hash = sha256_file_sync(&canon_path)
+        .context("インストーラーの最終整合性検証に失敗しました")?;
+    if !current_hash.eq_ignore_ascii_case(&expected_hash) {
+        return Err(anyhow!(
+            "インストーラーの最終 SHA-256 検証に失敗しました（ダウンロード後に変更された可能性があります）"
+        ));
+    }
+
+    let ext = canon_path
         .extension()
         .and_then(|e| e.to_str())
-        .map(|e| e.eq_ignore_ascii_case("msi"))
-        .unwrap_or(false);
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    if ext != "msi" && ext != "exe" {
+        return Err(anyhow!("許可されていないインストーラー拡張子です"));
+    }
+
+    let is_msi = ext == "msi";
 
     if is_msi {
         if silent {
-            // 日本語ユーザー名パスでも文字化けせず、かつ cmd.exe の %VAR% 展開・一時バッチ生成を回避するため
-            // UTF-16LE Base64 の PowerShell -EncodedCommand で安全にサイレント MSI 更新＋自動再起動を実行する
+            // 動的文字列補間を一切行わない固定 PowerShell スクリプト＋環境変数渡しでインジェクションを構造的に根絶
             use base64::Engine as _;
-            let msi_ps = path.to_string_lossy().replace('\'', "''");
-            let current_exe_ps = std::env::current_exe()
-                .ok()
-                .and_then(|p| p.to_str().map(|s| s.replace('\'', "''")))
-                .unwrap_or_default();
-
-            let ps_script = format!(
-                "$ErrorActionPreference = 'SilentlyContinue'\n\
-                 Start-Sleep -Seconds 2\n\
-                 $msi = '{msi}'\n\
-                 $p = Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i', $msi, '/qn', '/norestart') -Wait -PassThru\n\
-                 $cur = '{cur}'\n\
-                 $fallback = Join-Path $env:LOCALAPPDATA 'Stosup\\stosup.exe'\n\
-                 if ($cur -and (Test-Path -LiteralPath $cur)) {{\n\
-                   Start-Process -FilePath $cur -ArgumentList @('--after-update')\n\
-                 }} elseif (Test-Path -LiteralPath $fallback) {{\n\
-                   Start-Process -FilePath $fallback -ArgumentList @('--after-update')\n\
-                 }}\n",
-                msi = msi_ps,
-                cur = current_exe_ps,
-            );
-            let utf16_bytes: Vec<u8> = ps_script
+            const FIXED_PS_SCRIPT: &str = "\
+$ErrorActionPreference = 'SilentlyContinue'\n\
+Start-Sleep -Seconds 2\n\
+$msi = $env:STOSUP_MSI_PATH\n\
+$cur = $env:STOSUP_CURRENT_EXE\n\
+if (-not $msi -or -not (Test-Path -LiteralPath $msi)) { exit 1 }\n\
+$msiexec = Join-Path $env:SystemRoot 'System32\\msiexec.exe'\n\
+$p = Start-Process -FilePath $msiexec -ArgumentList @('/i', $msi, '/qn', '/norestart') -Wait -PassThru\n\
+$fallback = Join-Path $env:LOCALAPPDATA 'Stosup\\stosup.exe'\n\
+if ($cur -and (Test-Path -LiteralPath $cur)) {\n\
+  Start-Process -FilePath $cur -ArgumentList @('--after-update')\n\
+} elseif (Test-Path -LiteralPath $fallback) {\n\
+  Start-Process -FilePath $fallback -ArgumentList @('--after-update')\n\
+}\n";
+            let utf16_bytes: Vec<u8> = FIXED_PS_SCRIPT
                 .encode_utf16()
                 .flat_map(|u| u.to_le_bytes())
                 .collect();
             let encoded = base64::engine::general_purpose::STANDARD.encode(utf16_bytes);
 
-            let mut cmd = std::process::Command::new("powershell.exe");
-            cmd.args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-WindowStyle",
-                "Hidden",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-EncodedCommand",
-                &encoded,
-            ]);
+            let current_exe = std::env::current_exe().unwrap_or_default();
+            #[cfg(target_os = "windows")]
+            let ps_exe = crate::secret_store::windows_system32_exe(
+                "WindowsPowerShell\\v1.0\\powershell.exe",
+            );
+            #[cfg(not(target_os = "windows"))]
+            let ps_exe = PathBuf::from("powershell.exe");
+
+            let mut cmd = std::process::Command::new(ps_exe);
+            cmd.env("STOSUP_MSI_PATH", &canon_path)
+                .env("STOSUP_CURRENT_EXE", &current_exe)
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-EncodedCommand",
+                    &encoded,
+                ]);
             #[cfg(target_os = "windows")]
             {
                 use std::os::windows::process::CommandExt;
@@ -543,15 +727,20 @@ pub fn launch_installer(installer_path: &str, silent: bool) -> Result<()> {
             cmd.spawn()
                 .context("MSI 自動アップデートの起動に失敗しました")?;
         } else {
-            std::process::Command::new("msiexec")
-                .args(["/i", &path.to_string_lossy()])
+            #[cfg(target_os = "windows")]
+            let msiexec_exe = crate::secret_store::windows_system32_exe("msiexec.exe");
+            #[cfg(not(target_os = "windows"))]
+            let msiexec_exe = PathBuf::from("msiexec");
+            std::process::Command::new(msiexec_exe)
+                .arg("/i")
+                .arg(&canon_path)
                 .spawn()
                 .context("MSI インストーラーの起動に失敗しました")?;
         }
         return Ok(());
     }
 
-    let mut cmd = std::process::Command::new(&path);
+    let mut cmd = std::process::Command::new(&canon_path);
     if silent {
         cmd.args(["/SILENT", "/CLOSEAPPLICATIONS", "/AUTOUPDATE"]);
     }
@@ -836,6 +1025,70 @@ mod tests {
         assert_eq!(
             parse_sha256_for_file(txt, "other.zip").as_deref(),
             Some("9988776655")
+        );
+    }
+
+    #[tokio::test]
+    async fn test_updater_url_filename_checksum_and_launch_hardening() {
+        // 初期 URL は自リポジトリの releases/download のみ許可
+        assert!(validate_trusted_release_url(
+            "https://github.com/tako-kun1/stosup/releases/download/v0.6.2/Stosup-v0.6.2-x64.msi",
+            false
+        )
+        .is_ok());
+        // 他リポジトリ・raw.githubusercontent.com・HTTP は拒否
+        assert!(validate_trusted_release_url(
+            "https://github.com/attacker/evil/releases/download/v1.0.0/Stosup.msi",
+            false
+        )
+        .is_err());
+        assert!(validate_trusted_release_url(
+            "https://raw.githubusercontent.com/attacker/evil/main/Stosup.msi",
+            true
+        )
+        .is_err());
+        assert!(validate_trusted_release_url(
+            "http://github.com/tako-kun1/stosup/releases/download/v0.6.2/Stosup.msi",
+            false
+        )
+        .is_err());
+        // 公式 CDN はリダイレクト先 (allow_cdn=true) のみ許可
+        assert!(validate_trusted_release_url(
+            "https://objects.githubusercontent.com/github-production-release-asset/123",
+            false
+        )
+        .is_err());
+        assert!(validate_trusted_release_url(
+            "https://objects.githubusercontent.com/github-production-release-asset/123",
+            true
+        )
+        .is_ok());
+
+        // ファイル名検証（Unicode 引用符・パストラバーサル・非インストーラー拡張子を拒否）
+        assert!(validate_installer_filename("Stosup-v0.6.2-x64.msi").is_ok());
+        assert!(validate_installer_filename("Stosup\u{2019};calc.msi").is_err());
+        assert!(validate_installer_filename("evil.ps1").is_err());
+        assert!(validate_installer_filename("../Stosup.msi").is_err());
+
+        // checksum_url 欠如時は Fail-Closed で即エラー
+        let no_cs = download_installer(
+            "https://github.com/tako-kun1/stosup/releases/download/v0.6.2/Stosup-v0.6.2-x64.msi",
+            "Stosup-v0.6.2-x64.msi",
+            None,
+            |_| {},
+        )
+        .await;
+        assert!(no_cs.is_err());
+
+        // VERIFIED_INSTALLERS 未登録の任意ファイルは launch_installer で起動拒否
+        let tmp = tempfile::tempdir().unwrap();
+        let fake = tmp.path().join("fake.msi");
+        std::fs::write(&fake, b"not-verified").unwrap();
+        let launch_err = launch_installer(fake.to_str().unwrap(), true).unwrap_err();
+        assert!(
+            launch_err.to_string().contains("検証されていない"),
+            "未検証インストーラー起動が拒否されること: {}",
+            launch_err
         );
     }
 }

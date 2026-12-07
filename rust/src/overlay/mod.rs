@@ -3,7 +3,7 @@ mod remote_api;
 use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -19,15 +19,16 @@ use axum::Router;
 use serde::Serialize;
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, SeekFrom};
-use tokio::sync::{broadcast, watch, RwLock};
+use tokio::sync::{broadcast, watch, RwLock, Semaphore};
 
+use crate::diagnostics::DiagLogBuffer;
 use crate::media::{content_type_for_file_name, is_safe_stored_file_name};
 use crate::models::{
     CommentItem, FirstTimeCounterConfig, FirstTimeCounterState, FirstTimeUser, InstalledMod,
     LotteryResult, LotteryWinner, MatchMode, MediaReactionConfig, MediaTriggerEvent, MessageRun,
-    MessageRunKind, MonetizationEventKind, MonetizationItem, OverlayConfig, PickedCommentState,
-    PlatformKind, PollState, QueueConfig, QueueEntry, QueueEntryStatus, QueueState,
-    RemoteAccessConfig, WordCounterConfig,
+    MessageRunKind, MonetizationEventKind, MonetizationItem, OverlayClientStats, OverlayConfig,
+    PickedCommentState, PlatformKind, PollState, QueueConfig, QueueEntry, QueueEntryStatus,
+    QueueState, RemoteAccessConfig, WordCounterConfig,
 };
 use crate::mods::{content_type_for_mod_asset, resolve_mod_asset_path};
 use crate::platform::demo;
@@ -546,14 +547,53 @@ fn has_subscriber_for_channel(
 }
 
 const PIN_MAX_FAILURES: u32 = 5;
-const PIN_LOCKOUT_DURATION: Duration = Duration::from_secs(30);
+const PIN_BASE_LOCKOUT_SECS: u64 = 30;
+const PIN_MAX_LOCKOUT_SECS: u64 = 1800;
 const PIN_RATE_LIMITER_MAX_ENTRIES: usize = 1024;
+const PIN_GLOBAL_WINDOW: Duration = Duration::from_secs(60);
+const PIN_GLOBAL_MAX_FAILURES: u32 = 20;
+const PIN_GLOBAL_LOCKOUT: Duration = Duration::from_secs(60);
+const MAX_OVERLAY_WS_CONNECTIONS: usize = 64;
+const MAX_REMOTE_WS_CONNECTIONS: usize = 16;
+const MAX_WS_FRAME_BYTES: usize = 32 * 1024;
+const MAX_MOD_ASSET_BYTES: u64 = 32 * 1024 * 1024;
+const STREAM_CHUNK_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Clone)]
 struct PinAttemptState {
     failed_count: u32,
+    lockout_strikes: u32,
     locked_until: Option<Instant>,
     last_attempt: Instant,
+}
+
+#[derive(Debug)]
+struct PinRateLimiterState {
+    entries: HashMap<IpAddr, PinAttemptState>,
+    global_window_start: Instant,
+    global_failed_count: u32,
+    global_locked_until: Option<Instant>,
+}
+
+impl PinRateLimiterState {
+    fn new() -> Self {
+        Self {
+            entries: HashMap::new(),
+            global_window_start: Instant::now(),
+            global_failed_count: 0,
+            global_locked_until: None,
+        }
+    }
+}
+
+fn normalize_rate_limit_ip(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => v6
+            .to_ipv4_mapped()
+            .map(IpAddr::V4)
+            .unwrap_or(IpAddr::V6(v6)),
+        other => other,
+    }
 }
 
 /// オーバーレイ配信時に配信者専用プライベートメモ（`user_memo`）を除去する
@@ -576,8 +616,11 @@ pub struct OverlaySharedState {
     pub mods_revision: AtomicU64,
     pub remote_config: RwLock<RemoteAccessConfig>,
     allow_lan_access: AtomicBool,
+    pub bound_port: AtomicU16,
     pub remote_auth_gen: watch::Sender<u64>,
-    pin_rate_limiter: std::sync::Mutex<HashMap<IpAddr, PinAttemptState>>,
+    pin_rate_limiter: std::sync::Mutex<PinRateLimiterState>,
+    pub ws_conn_semaphore: Arc<Semaphore>,
+    pub remote_ws_semaphore: Arc<Semaphore>,
     pub config: RwLock<OverlayConfig>,
     pub recent_comments: RwLock<VecDeque<CommentItem>>,
     pub counters: RwLock<Vec<WordCounterConfig>>,
@@ -602,6 +645,12 @@ pub struct OverlaySharedState {
     pub preview_store: RwLock<PreviewOverlayStore>,
     pub preview_tx: broadcast::Sender<Arc<(OverlayChannel, String)>>,
     preview_channel_subs: Arc<[AtomicUsize; OverlayChannel::COUNT]>,
+    /// 診断用内部メトリクス ＆ リングバッファログ
+    pub ws_lagged_count: AtomicU64,
+    pub ws_send_timeout_count: AtomicU64,
+    pub ws_idle_timeout_count: AtomicU64,
+    pub config_update_count: AtomicU64,
+    pub diag_log: Arc<DiagLogBuffer>,
 }
 
 impl OverlaySharedState {
@@ -637,8 +686,11 @@ impl OverlaySharedState {
             mods_revision: AtomicU64::new(1),
             remote_config: RwLock::new(remote_config),
             allow_lan_access: AtomicBool::new(initial_allow_lan),
+            bound_port: AtomicU16::new(config.port),
             remote_auth_gen,
-            pin_rate_limiter: std::sync::Mutex::new(HashMap::new()),
+            pin_rate_limiter: std::sync::Mutex::new(PinRateLimiterState::new()),
+            ws_conn_semaphore: Arc::new(Semaphore::new(MAX_OVERLAY_WS_CONNECTIONS)),
+            remote_ws_semaphore: Arc::new(Semaphore::new(MAX_REMOTE_WS_CONNECTIONS)),
             config: RwLock::new(config),
             recent_comments: RwLock::new(VecDeque::new()),
             counters: RwLock::new(counters),
@@ -662,7 +714,65 @@ impl OverlaySharedState {
             preview_store: RwLock::new(PreviewOverlayStore::with_default_samples()),
             preview_tx,
             preview_channel_subs: new_channel_counters(),
+            ws_lagged_count: AtomicU64::new(0),
+            ws_send_timeout_count: AtomicU64::new(0),
+            ws_idle_timeout_count: AtomicU64::new(0),
+            config_update_count: AtomicU64::new(0),
+            diag_log: Arc::new(DiagLogBuffer::new()),
         }
+    }
+
+    /// 本番 / プレビュー別のリアルタイム接続数と WS 内部統計を返す
+    pub fn client_stats(&self, server_running: bool, port: u16) -> OverlayClientStats {
+        let prod: usize = self
+            .channel_subs
+            .iter()
+            .map(|c| c.load(Ordering::Acquire))
+            .sum();
+        let prev: usize = self
+            .preview_channel_subs
+            .iter()
+            .map(|c| c.load(Ordering::Acquire))
+            .sum();
+        OverlayClientStats {
+            server_running,
+            port,
+            production_clients: prod.min(u32::MAX as usize) as u32,
+            preview_clients: prev.min(u32::MAX as usize) as u32,
+            ws_lagged_count: self.ws_lagged_count.load(Ordering::Relaxed),
+            ws_send_timeout_count: self.ws_send_timeout_count.load(Ordering::Relaxed),
+            ws_idle_timeout_count: self.ws_idle_timeout_count.load(Ordering::Relaxed),
+            config_update_count: self.config_update_count.load(Ordering::Relaxed),
+        }
+    }
+
+    /// 診断レポート用のチャンネル別接続数内訳を返す
+    pub fn channel_breakdown(&self) -> (HashMap<String, usize>, HashMap<String, usize>) {
+        const NAMES: [&str; OverlayChannel::COUNT] = [
+            "all",
+            "comments",
+            "superchat",
+            "pickup",
+            "poll",
+            "queue",
+            "media",
+            "lottery",
+            "counter",
+            "first_time",
+        ];
+        let mut prod = HashMap::new();
+        let mut prev = HashMap::new();
+        for (i, name) in NAMES.iter().enumerate() {
+            let pc = self.channel_subs[i].load(Ordering::Acquire);
+            if pc > 0 {
+                prod.insert((*name).to_string(), pc);
+            }
+            let prc = self.preview_channel_subs[i].load(Ordering::Acquire);
+            if prc > 0 {
+                prev.insert((*name).to_string(), prc);
+            }
+        }
+        (prod, prev)
     }
 
     /// LAN アクセス許可設定を更新（ip_access_guard 用 AtomicBool 同期＆認証変更時の既存 `/ws/remote` 即時切断）
@@ -682,16 +792,25 @@ impl OverlaySharedState {
         }
     }
 
-    /// 指定 IP が PIN 失敗回数超過によるロック中であれば残り秒数を返す
+    /// 指定 IP またはグローバル枠が PIN 失敗回数超過によるロック中であれば残り秒数を返す
     pub fn check_pin_rate_limit(&self, ip: IpAddr) -> Option<u64> {
-        let mut map = self.pin_rate_limiter.lock().ok()?;
+        let mut limiter = self.pin_rate_limiter.lock().ok()?;
         let now = Instant::now();
-        if let Some(entry) = map.get_mut(&ip) {
+        if let Some(until) = limiter.global_locked_until {
+            if now < until {
+                return Some(until.duration_since(now).as_secs().max(1));
+            }
+            limiter.global_locked_until = None;
+            limiter.global_failed_count = 0;
+            limiter.global_window_start = now;
+        }
+        let norm_ip = normalize_rate_limit_ip(ip);
+        if let Some(entry) = limiter.entries.get_mut(&norm_ip) {
             if let Some(until) = entry.locked_until {
                 if now < until {
                     return Some(until.duration_since(now).as_secs().max(1));
                 }
-                // ロック期限経過後は再試行できるようリセット
+                // ロック期限経過後は再試行できるようリセット（連続ストライクは指数バックオフ用に保持）
                 entry.locked_until = None;
                 entry.failed_count = 0;
             }
@@ -699,38 +818,70 @@ impl OverlaySharedState {
         None
     }
 
-    /// PIN 認証失敗を記録し、ロック状態に入った場合はロック秒数を返す
+    /// PIN 認証失敗を記録し、IP ロックまたはグローバルロックに入った場合はロック秒数を返す
     pub fn record_pin_failure(&self, ip: IpAddr) -> Option<u64> {
-        let mut map = self.pin_rate_limiter.lock().ok()?;
+        let mut limiter = self.pin_rate_limiter.lock().ok()?;
         let now = Instant::now();
-        if map.len() >= PIN_RATE_LIMITER_MAX_ENTRIES && !map.contains_key(&ip) {
-            // 古いエントリを掃除してメモリ枯渇を防止
-            map.retain(|_, v| {
-                now.duration_since(v.last_attempt) < Duration::from_secs(300)
-                    || v.locked_until.map(|u| now < u).unwrap_or(false)
+        let norm_ip = normalize_rate_limit_ip(ip);
+
+        // グローバル試行ウィンドウを更新（複数 IP / 127.0.0.0/8 分散ブルートフォース防御）
+        if now.duration_since(limiter.global_window_start) >= PIN_GLOBAL_WINDOW {
+            limiter.global_window_start = now;
+            limiter.global_failed_count = 0;
+        }
+        limiter.global_failed_count = limiter.global_failed_count.saturating_add(1);
+        if limiter.global_failed_count >= PIN_GLOBAL_MAX_FAILURES {
+            limiter.global_locked_until = Some(now + PIN_GLOBAL_LOCKOUT);
+            return Some(PIN_GLOBAL_LOCKOUT.as_secs());
+        }
+
+        // 上限到達時は map.clear() で全ロックを消さず、期限切れ・非ロック最古のみ安全に整理する
+        if limiter.entries.len() >= PIN_RATE_LIMITER_MAX_ENTRIES
+            && !limiter.entries.contains_key(&norm_ip)
+        {
+            limiter.entries.retain(|_, v| {
+                v.locked_until.map(|u| now < u).unwrap_or(false)
+                    || now.duration_since(v.last_attempt) < Duration::from_secs(300)
             });
-            if map.len() >= PIN_RATE_LIMITER_MAX_ENTRIES {
-                map.clear();
+            if limiter.entries.len() >= PIN_RATE_LIMITER_MAX_ENTRIES {
+                let oldest_unlocked = limiter
+                    .entries
+                    .iter()
+                    .filter(|(_, v)| !v.locked_until.map(|u| now < u).unwrap_or(false))
+                    .min_by_key(|(_, v)| v.last_attempt)
+                    .map(|(k, _)| *k);
+                if let Some(evict_ip) = oldest_unlocked {
+                    limiter.entries.remove(&evict_ip);
+                } else {
+                    // 全枠がアクティブなロックで埋まっている場合はフェイルクローズ
+                    return Some(PIN_BASE_LOCKOUT_SECS);
+                }
             }
         }
-        let entry = map.entry(ip).or_insert(PinAttemptState {
+
+        let entry = limiter.entries.entry(norm_ip).or_insert(PinAttemptState {
             failed_count: 0,
+            lockout_strikes: 0,
             locked_until: None,
             last_attempt: now,
         });
         entry.last_attempt = now;
         entry.failed_count = entry.failed_count.saturating_add(1);
         if entry.failed_count >= PIN_MAX_FAILURES {
-            entry.locked_until = Some(now + PIN_LOCKOUT_DURATION);
-            return Some(PIN_LOCKOUT_DURATION.as_secs());
+            let shift = entry.lockout_strikes.min(3) * 2; // 30s -> 120s -> 480s -> 1800s
+            let lock_secs = (PIN_BASE_LOCKOUT_SECS << shift).min(PIN_MAX_LOCKOUT_SECS);
+            entry.lockout_strikes = entry.lockout_strikes.saturating_add(1);
+            entry.locked_until = Some(now + Duration::from_secs(lock_secs));
+            return Some(lock_secs);
         }
         None
     }
 
     /// PIN 認証成功時に該当 IP の失敗カウントをクリアする
     pub fn clear_pin_failures(&self, ip: IpAddr) {
-        if let Ok(mut map) = self.pin_rate_limiter.lock() {
-            map.remove(&ip);
+        if let Ok(mut limiter) = self.pin_rate_limiter.lock() {
+            let norm_ip = normalize_rate_limit_ip(ip);
+            limiter.entries.remove(&norm_ip);
         }
     }
 
@@ -1099,6 +1250,7 @@ impl OverlaySharedState {
     }
 
     pub async fn update_config(&self, config: OverlayConfig) {
+        self.config_update_count.fetch_add(1, Ordering::Relaxed);
         let send_prod = self.should_broadcast(OverlayChannel::All);
         let send_prev = self.should_broadcast_preview(OverlayChannel::All);
         if send_prod || send_prev {
@@ -1238,30 +1390,75 @@ pub fn start_overlay_server(
         let addr = SocketAddr::from((bind_ip, port));
         let listener = tokio::net::TcpListener::bind(addr).await?;
         let actual_port = listener.local_addr()?.port();
+        shared.bound_port.store(actual_port, Ordering::Relaxed);
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let ws_shutdown_rx = shutdown_rx.clone();
+        let remote_ws_shutdown_rx = shutdown_rx.clone();
         let is_running = Arc::new(AtomicBool::new(true));
         let running_flag_for_task = Arc::clone(&is_running);
 
-        let app = Router::new()
-            .route("/", get(index_handler))
-            .route("/favicon.ico", get(favicon_handler))
-            .route("/remote", get(remote_api::remote_page_handler))
-            .route("/api/remote/auth_info", get(remote_api::auth_info_handler))
-            .route("/api/remote/verify", post(remote_api::verify_pin_handler))
+        // 認証必須のリモート API 群：ボディ展開前に remote_auth_guard ミドルウェアで検証し未認証 OOM DoS を完全防止
+        let authed_remote_routes = Router::new()
             .route("/api/remote/state", get(remote_api::remote_state_handler))
-            .route("/api/remote/action", post(remote_api::remote_action_handler))
             .route(
-                "/api/trigger/{action}",
-                get(remote_api::stream_deck_trigger_handler)
-                    .post(remote_api::stream_deck_trigger_handler),
+                "/api/remote/action",
+                post(remote_api::remote_action_handler)
+                    .layer(DefaultBodyLimit::max(256 * 1024)),
             )
             .route(
                 "/api/remote/upload_media",
                 post(remote_api::upload_media_handler)
                     .layer(DefaultBodyLimit::max(64 * 1024 * 1024)),
             )
-            .route("/ws/remote", get(remote_api::remote_ws_handler))
+            .route_layer(middleware::from_fn_with_state(
+                Arc::clone(&shared),
+                remote_api::remote_auth_guard,
+            ));
+
+        let app = Router::new()
+            .route("/", get(index_handler))
+            .route("/favicon.ico", get(favicon_handler))
+            .route("/remote", get(remote_api::remote_page_handler))
+            .route("/api/remote/auth_info", get(remote_api::auth_info_handler))
+            .route(
+                "/api/remote/verify",
+                post(remote_api::verify_pin_handler)
+                    .layer(DefaultBodyLimit::max(16 * 1024))
+                    .route_layer(middleware::from_fn_with_state(
+                        Arc::clone(&shared),
+                        remote_api::verify_pin_pre_guard,
+                    )),
+            )
+            .merge(authed_remote_routes)
+            .route(
+                "/api/trigger/{action}",
+                get(remote_api::stream_deck_trigger_handler)
+                    .post(remote_api::stream_deck_trigger_handler)
+                    .layer(DefaultBodyLimit::max(16 * 1024)),
+            )
+            .route(
+                "/ws/remote",
+                get(
+                    move |ws: WebSocketUpgrade,
+                          conn: axum::extract::ConnectInfo<SocketAddr>,
+                          state: State<Arc<OverlaySharedState>>,
+                          headers: HeaderMap,
+                          query: Query<HashMap<String, String>>| {
+                        let shutdown_rx = remote_ws_shutdown_rx.clone();
+                        async move {
+                            remote_api::remote_ws_handler(
+                                ws,
+                                conn,
+                                state,
+                                headers,
+                                query,
+                                shutdown_rx,
+                            )
+                            .await
+                        }
+                    },
+                ),
+            )
             .route(
                 "/overlay/stosup-overlay.js",
                 get(overlay_common_js_handler),
@@ -1282,111 +1479,111 @@ pub fn start_overlay_server(
             )
             .route(
                 "/overlay/comments",
-                get(|st: State<Arc<OverlaySharedState>>| async move {
-                    serve_overlay_html(st, COMMENTS_HTML)
+                get(|st: State<Arc<OverlaySharedState>>, headers: HeaderMap| async move {
+                    serve_overlay_html(st, &headers, COMMENTS_HTML)
                 }),
             )
             .route(
                 "/overlay/lottery",
-                get(|st: State<Arc<OverlaySharedState>>| async move {
-                    serve_overlay_html(st, LOTTERY_HTML)
+                get(|st: State<Arc<OverlaySharedState>>, headers: HeaderMap| async move {
+                    serve_overlay_html(st, &headers, LOTTERY_HTML)
                 }),
             )
             .route(
                 "/overlay/counter",
-                get(|st: State<Arc<OverlaySharedState>>| async move {
-                    serve_overlay_html(st, COUNTER_HTML)
+                get(|st: State<Arc<OverlaySharedState>>, headers: HeaderMap| async move {
+                    serve_overlay_html(st, &headers, COUNTER_HTML)
                 }),
             )
             .route(
                 "/overlay/first_time",
-                get(|st: State<Arc<OverlaySharedState>>| async move {
-                    serve_overlay_html(st, FIRST_TIME_HTML)
+                get(|st: State<Arc<OverlaySharedState>>, headers: HeaderMap| async move {
+                    serve_overlay_html(st, &headers, FIRST_TIME_HTML)
                 }),
             )
             .route(
                 "/overlay/superchat",
-                get(|st: State<Arc<OverlaySharedState>>| async move {
-                    serve_overlay_html(st, SUPERCHAT_HTML)
+                get(|st: State<Arc<OverlaySharedState>>, headers: HeaderMap| async move {
+                    serve_overlay_html(st, &headers, SUPERCHAT_HTML)
                 }),
             )
             .route(
                 "/overlay/poll",
-                get(|st: State<Arc<OverlaySharedState>>| async move {
-                    serve_overlay_html(st, POLL_HTML)
+                get(|st: State<Arc<OverlaySharedState>>, headers: HeaderMap| async move {
+                    serve_overlay_html(st, &headers, POLL_HTML)
                 }),
             )
             .route(
                 "/overlay/pickup",
-                get(|st: State<Arc<OverlaySharedState>>| async move {
-                    serve_overlay_html(st, PICKUP_HTML)
+                get(|st: State<Arc<OverlaySharedState>>, headers: HeaderMap| async move {
+                    serve_overlay_html(st, &headers, PICKUP_HTML)
                 }),
             )
             .route(
                 "/overlay/queue",
-                get(|st: State<Arc<OverlaySharedState>>| async move {
-                    serve_overlay_html(st, QUEUE_HTML)
+                get(|st: State<Arc<OverlaySharedState>>, headers: HeaderMap| async move {
+                    serve_overlay_html(st, &headers, QUEUE_HTML)
                 }),
             )
             .route(
                 "/overlay/media",
-                get(|st: State<Arc<OverlaySharedState>>| async move {
-                    serve_overlay_html(st, MEDIA_HTML)
+                get(|st: State<Arc<OverlaySharedState>>, headers: HeaderMap| async move {
+                    serve_overlay_html(st, &headers, MEDIA_HTML)
                 }),
             )
             // 本番データに一切影響しないプレビュー・テスト専用環境 (/overlay/preview/*)
             .route(
                 "/overlay/preview/comments",
-                get(|st: State<Arc<OverlaySharedState>>| async move {
-                    serve_overlay_html(st, COMMENTS_HTML)
+                get(|st: State<Arc<OverlaySharedState>>, headers: HeaderMap| async move {
+                    serve_overlay_html(st, &headers, COMMENTS_HTML)
                 }),
             )
             .route(
                 "/overlay/preview/lottery",
-                get(|st: State<Arc<OverlaySharedState>>| async move {
-                    serve_overlay_html(st, LOTTERY_HTML)
+                get(|st: State<Arc<OverlaySharedState>>, headers: HeaderMap| async move {
+                    serve_overlay_html(st, &headers, LOTTERY_HTML)
                 }),
             )
             .route(
                 "/overlay/preview/counter",
-                get(|st: State<Arc<OverlaySharedState>>| async move {
-                    serve_overlay_html(st, COUNTER_HTML)
+                get(|st: State<Arc<OverlaySharedState>>, headers: HeaderMap| async move {
+                    serve_overlay_html(st, &headers, COUNTER_HTML)
                 }),
             )
             .route(
                 "/overlay/preview/first_time",
-                get(|st: State<Arc<OverlaySharedState>>| async move {
-                    serve_overlay_html(st, FIRST_TIME_HTML)
+                get(|st: State<Arc<OverlaySharedState>>, headers: HeaderMap| async move {
+                    serve_overlay_html(st, &headers, FIRST_TIME_HTML)
                 }),
             )
             .route(
                 "/overlay/preview/superchat",
-                get(|st: State<Arc<OverlaySharedState>>| async move {
-                    serve_overlay_html(st, SUPERCHAT_HTML)
+                get(|st: State<Arc<OverlaySharedState>>, headers: HeaderMap| async move {
+                    serve_overlay_html(st, &headers, SUPERCHAT_HTML)
                 }),
             )
             .route(
                 "/overlay/preview/poll",
-                get(|st: State<Arc<OverlaySharedState>>| async move {
-                    serve_overlay_html(st, POLL_HTML)
+                get(|st: State<Arc<OverlaySharedState>>, headers: HeaderMap| async move {
+                    serve_overlay_html(st, &headers, POLL_HTML)
                 }),
             )
             .route(
                 "/overlay/preview/pickup",
-                get(|st: State<Arc<OverlaySharedState>>| async move {
-                    serve_overlay_html(st, PICKUP_HTML)
+                get(|st: State<Arc<OverlaySharedState>>, headers: HeaderMap| async move {
+                    serve_overlay_html(st, &headers, PICKUP_HTML)
                 }),
             )
             .route(
                 "/overlay/preview/queue",
-                get(|st: State<Arc<OverlaySharedState>>| async move {
-                    serve_overlay_html(st, QUEUE_HTML)
+                get(|st: State<Arc<OverlaySharedState>>, headers: HeaderMap| async move {
+                    serve_overlay_html(st, &headers, QUEUE_HTML)
                 }),
             )
             .route(
                 "/overlay/preview/media",
-                get(|st: State<Arc<OverlaySharedState>>| async move {
-                    serve_overlay_html(st, MEDIA_HTML)
+                get(|st: State<Arc<OverlaySharedState>>, headers: HeaderMap| async move {
+                    serve_overlay_html(st, &headers, MEDIA_HTML)
                 }),
             )
             .route("/media/{file_name}", get(media_file_handler))
@@ -1474,14 +1671,68 @@ fn with_versioned_overlay_scripts(html: &str) -> String {
     )
 }
 
+/// CSP のホストソースとして安全に埋め込める `Host` 値（英数字・`.`・`-` ＋任意の `:ポート`）のみ返す
+fn csp_safe_host(raw: &str) -> Option<String> {
+    let raw = raw.trim();
+    let (host, port) = match raw.rsplit_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (raw, None),
+    };
+    if host.is_empty()
+        || host.len() > 253
+        || !host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+    {
+        return None;
+    }
+    if let Some(p) = port {
+        if p.is_empty() || p.len() > 5 || !p.chars().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+    }
+    Some(raw.to_ascii_lowercase())
+}
+
+/// オーバーレイ / MOD ページ用 CSP を生成する。
+/// `connect-src` を自サーバーの `/ws`・`/api/mods/runtime`・`/mods/`・`/media/` にパス単位で限定し、
+/// 同一オリジンで動く MOD スクリプトから `/api/remote/*` や `/ws/remote` を呼び出す権限昇格
+/// （コメント投稿・OBS 操作・ユーザーメモ改ざん等）を遮断する。外部 HTTPS / WSS は MOD 互換のため許可。
+pub(crate) fn overlay_page_csp(headers: &HeaderMap, allow_base_self: bool) -> String {
+    let local = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .and_then(csp_safe_host)
+        .map(|h| {
+            format!(
+                "ws://{h}/ws http://{h}/api/mods/runtime http://{h}/mods/ http://{h}/media/"
+            )
+        })
+        // IPv6 リテラル等 CSP で表現できないホストは従来通り 'self'（サーバー側 Referer 検証で多層防御）
+        .unwrap_or_else(|| "'self'".to_string());
+    let base = if allow_base_self { "'self'" } else { "'none'" };
+    format!(
+        "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; \
+         img-src 'self' https: data:; media-src 'self' data: blob:; font-src 'self' data:; \
+         connect-src {local} https: wss:; frame-src 'none'; child-src 'none'; worker-src 'none'; \
+         manifest-src 'none'; form-action 'none'; object-src 'none'; base-uri {base}; frame-ancestors 'none'"
+    )
+}
+
 fn serve_overlay_html(
     State(state): State<Arc<OverlaySharedState>>,
+    headers: &HeaderMap,
     html: &'static str,
 ) -> impl IntoResponse {
+    let csp = overlay_page_csp(headers, false);
     if !state.is_obs_overlay_enabled() {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
-            [(header::CACHE_CONTROL, NO_STORE_CACHE_CONTROL)],
+            [
+                (header::CACHE_CONTROL, NO_STORE_CACHE_CONTROL.to_string()),
+                (header::CONTENT_SECURITY_POLICY, csp),
+                (header::X_FRAME_OPTIONS, "DENY".to_string()),
+            ],
             Html(
                 "<!DOCTYPE html><html lang='ja'><head><meta charset='utf-8'><title>オーバーレイスタジオ停止中</title></head>\
                  <body style='margin:0;background:transparent;color:#a1a1aa;font-family:sans-serif;padding:12px;font-size:13px'>\
@@ -1492,7 +1743,11 @@ fn serve_overlay_html(
     }
     (
         StatusCode::OK,
-        [(header::CACHE_CONTROL, NO_STORE_CACHE_CONTROL)],
+        [
+            (header::CACHE_CONTROL, NO_STORE_CACHE_CONTROL.to_string()),
+            (header::CONTENT_SECURITY_POLICY, csp),
+            (header::X_FRAME_OPTIONS, "DENY".to_string()),
+        ],
         Html(with_versioned_overlay_scripts(html)),
     )
 }
@@ -1525,8 +1780,23 @@ async fn overlay_mod_sdk_js_handler() -> impl IntoResponse {
 }
 
 async fn mods_runtime_api_handler(
+    headers: HeaderMap,
     State(state): State<Arc<OverlaySharedState>>,
-) -> impl IntoResponse {
+) -> Response<Body> {
+    if remote_api::is_cross_site_browser_request(&headers, false) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "ok": false, "error": "Cross-site request is not allowed" })),
+        )
+            .into_response();
+    }
+    if !state.is_obs_overlay_enabled() {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "ok": false, "error": "OBS overlay is disabled" })),
+        )
+            .into_response();
+    }
     let mods = state.enabled_mods_snapshot().await;
     let rev = state.mods_revision.load(Ordering::Acquire);
     (
@@ -1536,6 +1806,7 @@ async fn mods_runtime_api_handler(
             "mods": mods,
         })),
     )
+        .into_response()
 }
 
 /// HTML 内で `<head>` 開始タグの閉じ `>` 位置（直後）を探す（`<header>` 等の別タグ誤一致を防止）
@@ -1592,6 +1863,7 @@ fn inject_mod_overlay_head(raw_html: &str, mod_id: &str) -> String {
 
 async fn mod_custom_overlay_handler(
     Path((mod_id, overlay_id)): Path<(String, String)>,
+    headers: HeaderMap,
     State(state): State<Arc<OverlaySharedState>>,
 ) -> Response<Body> {
     if !state.is_obs_overlay_enabled() {
@@ -1630,12 +1902,32 @@ async fn mod_custom_overlay_handler(
             .unwrap();
     };
 
-    let Ok(html_path) = resolve_mod_asset_path(&state.mods_dir, &mod_id, &entry_rel) else {
+    let mods_dir = state.mods_dir.clone();
+    let mod_id_for_resolve = mod_id.clone();
+    let entry_rel_for_resolve = entry_rel.clone();
+    let Ok(Ok(html_path)) = tokio::task::spawn_blocking(move || {
+        resolve_mod_asset_path(&mods_dir, &mod_id_for_resolve, &entry_rel_for_resolve)
+    })
+    .await
+    else {
         return Response::builder()
             .status(StatusCode::NOT_FOUND)
             .body(Body::from("Mod overlay entry not found"))
             .unwrap();
     };
+
+    let Ok(meta) = tokio::fs::metadata(&html_path).await else {
+        return Response::builder()
+            .status(StatusCode::NOT_FOUND)
+            .body(Body::from("Mod overlay entry not found"))
+            .unwrap();
+    };
+    if !meta.is_file() || meta.len() > 2 * 1024 * 1024 {
+        return Response::builder()
+            .status(StatusCode::PAYLOAD_TOO_LARGE)
+            .body(Body::from("Mod overlay HTML is too large or invalid"))
+            .unwrap();
+    }
 
     let Ok(raw_html) = tokio::fs::read_to_string(&html_path).await else {
         return Response::builder()
@@ -1649,6 +1941,12 @@ async fn mod_custom_overlay_handler(
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
         .header(header::CACHE_CONTROL, NO_STORE_CACHE_CONTROL)
+        .header(header::X_FRAME_OPTIONS, "DENY")
+        // MOD 独自 HTML にも connect-src パス限定 CSP を適用し /api/remote/* への権限昇格を遮断
+        .header(
+            header::CONTENT_SECURITY_POLICY,
+            overlay_page_csp(&headers, true),
+        )
         .body(Body::from(final_html))
         .unwrap()
 }
@@ -1665,7 +1963,39 @@ async fn mod_asset_handler(
             .unwrap();
     }
 
-    let content_type = content_type_for_mod_asset(&asset_path);
+    // バックエンド用ロジックスクリプト (.rhai) やマニフェスト (mod.json) の直接 HTTP 公開を禁止
+    let trimmed_rel = asset_path.trim_start_matches('/');
+    let lower_rel = trimmed_rel.to_ascii_lowercase();
+    if lower_rel == "mod.json"
+        || lower_rel.ends_with("/mod.json")
+        || lower_rel.ends_with(".rhai")
+    {
+        return Response::builder()
+            .status(StatusCode::FORBIDDEN)
+            .body(Body::from("Direct access to mod metadata or logic script is forbidden"))
+            .unwrap();
+    }
+
+    // まず実パスを非同期ブロッキングプール上で厳密解決（前後空白トリムによる MIME ズレを排除）
+    let mods_dir = state.mods_dir.clone();
+    let mod_id_for_resolve = mod_id.clone();
+    let asset_for_resolve = asset_path.clone();
+    let Ok(Ok(resolved)) = tokio::task::spawn_blocking(move || {
+        resolve_mod_asset_path(&mods_dir, &mod_id_for_resolve, &asset_for_resolve)
+    })
+    .await
+    else {
+        return Response::builder()
+            .status(StatusCode::NOT_FOUND)
+            .body(Body::from("Mod asset not found"))
+            .unwrap();
+    };
+
+    let resolved_name = resolved
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("");
+    let content_type = content_type_for_mod_asset(resolved_name);
     let is_safe_raster_icon =
         content_type.starts_with("image/") && content_type != "image/svg+xml";
 
@@ -1678,7 +2008,7 @@ async fn mod_asset_handler(
                 && (m.enabled
                     || (is_safe_raster_icon
                         && !m.icon_url.is_empty()
-                        && m.icon_url == format!("/mods/{}/{}", mod_id, asset_path)))
+                        && m.icon_url == format!("/mods/{}/{}", mod_id, trimmed_rel)))
         })
     };
     if !is_enabled_or_icon {
@@ -1688,36 +2018,62 @@ async fn mod_asset_handler(
             .unwrap();
     }
 
-    let Ok(resolved) = resolve_mod_asset_path(&state.mods_dir, &mod_id, &asset_path) else {
+    let Ok(file) = tokio::fs::File::open(&resolved).await else {
         return Response::builder()
             .status(StatusCode::NOT_FOUND)
             .body(Body::from("Mod asset not found"))
             .unwrap();
     };
-
-    let Ok(data) = tokio::fs::read(&resolved).await else {
+    let Ok(meta) = file.metadata().await else {
         return Response::builder()
             .status(StatusCode::INTERNAL_SERVER_ERROR)
-            .body(Body::from("Failed to read mod asset"))
+            .body(Body::from("Failed to read mod asset metadata"))
             .unwrap();
     };
+    if !meta.is_file() || meta.len() > MAX_MOD_ASSET_BYTES {
+        return Response::builder()
+            .status(StatusCode::PAYLOAD_TOO_LARGE)
+            .body(Body::from("Mod asset is too large or not a regular file"))
+            .unwrap();
+    }
 
     let mut builder = Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, content_type)
         .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
         .header(header::CACHE_CONTROL, "no-cache")
-        .header(header::CONTENT_LENGTH, data.len());
+        .header(header::CONTENT_LENGTH, meta.len());
     if content_type == "image/svg+xml" {
         builder = builder.header(
             header::CONTENT_SECURITY_POLICY,
             "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox",
         );
+    } else if content_type.starts_with("text/html") {
+        // /mods/* 経由の直接 HTML 参照はサンドボックス隔離し同一オリジン API アクセスを遮断
+        builder = builder
+            .header(header::CONTENT_SECURITY_POLICY, "sandbox")
+            .header(header::X_FRAME_OPTIONS, "DENY");
     }
-    builder.body(Body::from(data)).unwrap()
+    builder.body(file_to_streaming_body(file)).unwrap()
 }
 
-/// ローカル保存済みメディアファイルを配信する（Range シーク読み出し対応で大容量動画も高速・省メモリ）
+/// 大容量ファイルを全量 RAM 展開せず 64 KiB チャンクでストリーミング送信する（OOM DoS 防止）
+fn file_to_streaming_body(file: tokio::fs::File) -> Body {
+    let stream = futures_util::stream::try_unfold(file, |mut f| async move {
+        let mut buf = vec![0u8; STREAM_CHUNK_BYTES];
+        match f.read(&mut buf).await {
+            Ok(0) => Ok(None),
+            Ok(n) => {
+                buf.truncate(n);
+                Ok(Some((Bytes::from(buf), f)))
+            }
+            Err(e) => Err(e),
+        }
+    });
+    Body::from_stream(stream)
+}
+
+/// ローカル保存済みメディアファイルを配信する（Range シーク読み出し ＆ 非 Range チャンクストリーミング対応）
 async fn media_file_handler(
     Path(file_name): Path<String>,
     headers: HeaderMap,
@@ -1736,8 +2092,28 @@ async fn media_file_handler(
             .unwrap();
     }
 
-    let path = state.media_dir.join(&file_name);
-    let mut file = match tokio::fs::File::open(&path).await {
+    // シンボリックリンク脱出・Windows 予約デバイス名を防ぐため canonicalize + media_dir 配下検証を実施
+    let Ok(canonical_root) = tokio::fs::canonicalize(&state.media_dir).await else {
+        return Response::builder()
+            .status(StatusCode::NOT_FOUND)
+            .body(Body::from("Media not found"))
+            .unwrap();
+    };
+    let candidate = state.media_dir.join(&file_name);
+    let Ok(canonical_target) = tokio::fs::canonicalize(&candidate).await else {
+        return Response::builder()
+            .status(StatusCode::NOT_FOUND)
+            .body(Body::from("Media not found"))
+            .unwrap();
+    };
+    if !canonical_target.starts_with(&canonical_root) {
+        return Response::builder()
+            .status(StatusCode::FORBIDDEN)
+            .body(Body::from("Access denied"))
+            .unwrap();
+    }
+
+    let mut file = match tokio::fs::File::open(&canonical_target).await {
         Ok(f) => f,
         Err(_) => {
             return Response::builder()
@@ -1747,8 +2123,14 @@ async fn media_file_handler(
         }
     };
 
-    let total_len = match file.metadata().await {
-        Ok(m) => m.len(),
+    let meta = match file.metadata().await {
+        Ok(m) if m.is_file() => m,
+        Ok(_) => {
+            return Response::builder()
+                .status(StatusCode::FORBIDDEN)
+                .body(Body::from("Not a regular file"))
+                .unwrap();
+        }
         Err(_) => {
             return Response::builder()
                 .status(StatusCode::INTERNAL_SERVER_ERROR)
@@ -1756,6 +2138,7 @@ async fn media_file_handler(
                 .unwrap();
         }
     };
+    let total_len = meta.len();
 
     let content_type = content_type_for_file_name(&file_name);
     let cache_control = "public, max-age=86400, immutable";
@@ -1807,20 +2190,12 @@ async fn media_file_handler(
         }
     }
 
-    let mut data = Vec::with_capacity(total_len.min(32 * 1024 * 1024) as usize);
-    if file.read_to_end(&mut data).await.is_err() {
-        return Response::builder()
-            .status(StatusCode::INTERNAL_SERVER_ERROR)
-            .body(Body::from("Read error"))
-            .unwrap();
-    }
-
     let mut builder = Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, content_type)
         .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
         .header(header::ACCEPT_RANGES, "bytes")
-        .header(header::CONTENT_LENGTH, data.len())
+        .header(header::CONTENT_LENGTH, total_len)
         .header(header::CACHE_CONTROL, cache_control);
     if content_type == "image/svg+xml" {
         builder = builder.header(
@@ -1828,39 +2203,50 @@ async fn media_file_handler(
             "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox",
         );
     }
-    builder.body(Body::from(data)).unwrap()
+    builder.body(file_to_streaming_body(file)).unwrap()
 }
 
-async fn index_handler() -> Html<&'static str> {
-    Html(
-        "<!DOCTYPE html><html lang='ja'><head><meta charset='utf-8'><link rel='icon' href='/favicon.ico'><title>Stosup オーバーレイスタジオ</title></head>\
-         <body style='font-family:sans-serif;background:#18181b;color:#f4f4f5;padding:32px'>\
-         <h1>Stosup オーバーレイスタジオ ＆ ポケットスイッチャー稼働中</h1>\
-         <p style='margin:12px 0'><a style='color:#4ade80;font-weight:bold;font-size:18px' href='/remote'>▶ ポケットスイッチャーを開く (/remote)</a></p>\
-         <h2 style='font-size:15px;color:#d4d4d8;margin-top:20px'>本番 OBS 用オーバーレイ</h2>\
-         <ul>\
-           <li><a style='color:#60a5fa' href='/overlay/comments'>/overlay/comments (トークモニター)</a></li>\
-           <li><a style='color:#60a5fa' href='/overlay/superchat'>/overlay/superchat (エールボックス)</a></li>\
-           <li><a style='color:#60a5fa' href='/overlay/pickup'>/overlay/pickup (スポットテロップ)</a></li>\
-           <li><a style='color:#60a5fa' href='/overlay/poll'>/overlay/poll (ライブアンケート)</a></li>\
-           <li><a style='color:#60a5fa' href='/overlay/queue'>/overlay/queue (エントリーレーン)</a></li>\
-           <li><a style='color:#60a5fa' href='/overlay/media'>/overlay/media (リアクションステージ)</a></li>\
-           <li><a style='color:#60a5fa' href='/overlay/lottery'>/overlay/lottery (ドローボックス)</a></li>\
-           <li><a style='color:#60a5fa' href='/overlay/counter'>/overlay/counter (コールカウンター)</a></li>\
-           <li><a style='color:#60a5fa' href='/overlay/first_time'>/overlay/first_time (ウェルカムカウンター)</a></li>\
-         </ul>\
-         <h2 style='font-size:15px;color:#fbbf24;margin-top:20px'>テスト・プレビュー専用オーバーレイ（本番データ非干渉）</h2>\
-         <ul>\
-           <li><a style='color:#fcd34d' href='/overlay/preview/comments'>/overlay/preview/comments</a></li>\
-           <li><a style='color:#fcd34d' href='/overlay/preview/superchat'>/overlay/preview/superchat</a></li>\
-           <li><a style='color:#fcd34d' href='/overlay/preview/pickup'>/overlay/preview/pickup</a></li>\
-           <li><a style='color:#fcd34d' href='/overlay/preview/poll'>/overlay/preview/poll</a></li>\
-           <li><a style='color:#fcd34d' href='/overlay/preview/queue'>/overlay/preview/queue</a></li>\
-           <li><a style='color:#fcd34d' href='/overlay/preview/media'>/overlay/preview/media</a></li>\
-           <li><a style='color:#fcd34d' href='/overlay/preview/lottery'>/overlay/preview/lottery</a></li>\
-           <li><a style='color:#fcd34d' href='/overlay/preview/counter'>/overlay/preview/counter</a></li>\
-           <li><a style='color:#fcd34d' href='/overlay/preview/first_time'>/overlay/preview/first_time</a></li>\
-         </ul></body></html>",
+async fn index_handler() -> impl IntoResponse {
+    (
+        [
+            (header::CACHE_CONTROL, NO_STORE_CACHE_CONTROL),
+            (header::X_FRAME_OPTIONS, "DENY"),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                // sandbox: ポップアップで開かれた場合も不透明オリジン化し、オープナーからのスクリプト操作を遮断
+                "default-src 'self'; style-src 'unsafe-inline'; img-src 'self'; object-src 'none'; frame-ancestors 'none'; sandbox",
+            ),
+        ],
+        Html(
+            "<!DOCTYPE html><html lang='ja'><head><meta charset='utf-8'><link rel='icon' href='/favicon.ico'><title>Stosup オーバーレイスタジオ</title></head>\
+             <body style='font-family:sans-serif;background:#18181b;color:#f4f4f5;padding:32px'>\
+             <h1>Stosup オーバーレイスタジオ ＆ ポケットスイッチャー稼働中</h1>\
+             <p style='margin:12px 0'><a style='color:#4ade80;font-weight:bold;font-size:18px' href='/remote'>▶ ポケットスイッチャーを開く (/remote)</a></p>\
+             <h2 style='font-size:15px;color:#d4d4d8;margin-top:20px'>本番 OBS 用オーバーレイ</h2>\
+             <ul>\
+               <li><a style='color:#60a5fa' href='/overlay/comments'>/overlay/comments (トークモニター)</a></li>\
+               <li><a style='color:#60a5fa' href='/overlay/superchat'>/overlay/superchat (エールボックス)</a></li>\
+               <li><a style='color:#60a5fa' href='/overlay/pickup'>/overlay/pickup (スポットテロップ)</a></li>\
+               <li><a style='color:#60a5fa' href='/overlay/poll'>/overlay/poll (ライブアンケート)</a></li>\
+               <li><a style='color:#60a5fa' href='/overlay/queue'>/overlay/queue (エントリーレーン)</a></li>\
+               <li><a style='color:#60a5fa' href='/overlay/media'>/overlay/media (リアクションステージ)</a></li>\
+               <li><a style='color:#60a5fa' href='/overlay/lottery'>/overlay/lottery (ドローボックス)</a></li>\
+               <li><a style='color:#60a5fa' href='/overlay/counter'>/overlay/counter (コールカウンター)</a></li>\
+               <li><a style='color:#60a5fa' href='/overlay/first_time'>/overlay/first_time (ウェルカムカウンター)</a></li>\
+             </ul>\
+             <h2 style='font-size:15px;color:#fbbf24;margin-top:20px'>テスト・プレビュー専用オーバーレイ（本番データ非干渉）</h2>\
+             <ul>\
+               <li><a style='color:#fcd34d' href='/overlay/preview/comments'>/overlay/preview/comments</a></li>\
+               <li><a style='color:#fcd34d' href='/overlay/preview/superchat'>/overlay/preview/superchat</a></li>\
+               <li><a style='color:#fcd34d' href='/overlay/preview/pickup'>/overlay/preview/pickup</a></li>\
+               <li><a style='color:#fcd34d' href='/overlay/preview/poll'>/overlay/preview/poll</a></li>\
+               <li><a style='color:#fcd34d' href='/overlay/preview/queue'>/overlay/preview/queue</a></li>\
+               <li><a style='color:#fcd34d' href='/overlay/preview/media'>/overlay/preview/media</a></li>\
+               <li><a style='color:#fcd34d' href='/overlay/preview/lottery'>/overlay/preview/lottery</a></li>\
+               <li><a style='color:#fcd34d' href='/overlay/preview/counter'>/overlay/preview/counter</a></li>\
+               <li><a style='color:#fcd34d' href='/overlay/preview/first_time'>/overlay/preview/first_time</a></li>\
+             </ul></body></html>",
+        ),
     )
 }
 
@@ -1913,6 +2299,13 @@ async fn ws_handler(
         )
             .into_response();
     }
+    let Ok(conn_permit) = Arc::clone(&state.ws_conn_semaphore).try_acquire_owned() else {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too many concurrent overlay WebSocket connections",
+        )
+            .into_response();
+    };
     let channel = query
         .get("channel")
         .and_then(|s| OverlayChannel::from_query(s));
@@ -1920,9 +2313,12 @@ async fn ws_handler(
         .get("preview")
         .map(|s| s == "1" || s.eq_ignore_ascii_case("true"))
         .unwrap_or(false);
-    ws.on_upgrade(move |socket| {
-        handle_socket(socket, state, channel, is_preview, server_shutdown_rx)
-    })
+    ws.max_message_size(MAX_WS_FRAME_BYTES)
+        .max_frame_size(MAX_WS_FRAME_BYTES)
+        .on_upgrade(move |socket| async move {
+            let _permit = conn_permit;
+            handle_socket(socket, state, channel, is_preview, server_shutdown_rx).await;
+        })
 }
 
 async fn handle_socket(
@@ -1979,12 +2375,30 @@ async fn handle_socket(
                         )
                         .await
                         {
+                            state.ws_send_timeout_count.fetch_add(1, Ordering::Relaxed);
+                            state.diag_log.record(
+                                "warn",
+                                "overlay_ws",
+                                "send_failed_or_timeout",
+                                format!("channel={:?} preview={}", sub_channel, is_preview),
+                            );
                             break;
                         }
                     }
-                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                    Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                        state.ws_lagged_count.fetch_add(1, Ordering::Relaxed);
+                        state.diag_log.record(
+                            "warn",
+                            "overlay_ws",
+                            "broadcast_lagged",
+                            format!(
+                                "channel={:?} preview={} skipped={}",
+                                sub_channel, is_preview, skipped
+                            ),
+                        );
                         // 高頻度編集・バースト等でリングバッファが溢れた場合は最新 Snapshot を再送して再同期
                         if !send_snapshot_to_socket(&mut socket, &state, channel, is_preview).await {
+                            state.ws_send_timeout_count.fetch_add(1, Ordering::Relaxed);
                             break;
                         }
                     }
@@ -2002,6 +2416,13 @@ async fn handle_socket(
             }
             _ = heartbeat.tick() => {
                 if last_client_activity.elapsed() > WS_IDLE_TIMEOUT {
+                    state.ws_idle_timeout_count.fetch_add(1, Ordering::Relaxed);
+                    state.diag_log.record(
+                        "warn",
+                        "overlay_ws",
+                        "idle_timeout",
+                        format!("channel={:?} preview={}", sub_channel, is_preview),
+                    );
                     let _ = send_ws_with_timeout(&mut socket, Message::Close(None)).await;
                     break;
                 }
@@ -2038,6 +2459,26 @@ mod tests {
     use super::*;
     use crate::models::PlatformKind;
 
+    #[test]
+    fn test_overlay_csp_blocks_remote_api_connect() {
+        let mut h = HeaderMap::new();
+        h.insert(header::HOST, "127.0.0.1:18765".parse().unwrap());
+        let csp = overlay_page_csp(&h, false);
+        assert!(csp.contains("connect-src ws://127.0.0.1:18765/ws http://127.0.0.1:18765/api/mods/runtime http://127.0.0.1:18765/mods/ http://127.0.0.1:18765/media/ https: wss:"));
+        assert!(!csp.contains("connect-src 'self'"));
+        assert!(!csp.contains(" ws: "));
+        assert!(csp.contains("frame-src 'none'"));
+        assert!(csp.contains("worker-src 'none'"));
+        assert!(csp.contains("form-action 'none'"));
+        assert!(csp.contains("base-uri 'none'"));
+        assert!(overlay_page_csp(&h, true).contains("base-uri 'self'"));
+
+        // CSP 注入を狙った不正 Host は採用しない
+        assert_eq!(csp_safe_host("evil; script-src *"), None);
+        assert_eq!(csp_safe_host("127.0.0.1:80x"), None);
+        assert_eq!(csp_safe_host("[::1]:8080"), None);
+        assert_eq!(csp_safe_host("LocalHost:8080").as_deref(), Some("localhost:8080"));
+    }
     fn make_test_state() -> OverlaySharedState {
         OverlaySharedState::new(
             PathBuf::from("."),
@@ -2287,6 +2728,32 @@ mod tests {
     }
 
     #[test]
+    fn test_pin_rate_limiter_global_lock_and_ipv4_mapped_normalization() {
+        let state = make_test_state();
+        let v4: IpAddr = "192.168.10.20".parse().unwrap();
+        let v6_mapped: IpAddr = "::ffff:192.168.10.20".parse().unwrap();
+        // IPv4 と IPv4-mapped IPv6 が同一バケットとして合算されること
+        for _ in 0..3 {
+            assert!(state.record_pin_failure(v4).is_none());
+        }
+        assert!(state.record_pin_failure(v6_mapped).is_none());
+        assert!(state.record_pin_failure(v6_mapped).is_some());
+        assert!(state.check_pin_rate_limit(v4).is_some());
+
+        // 複数 IP からの分散失敗でグローバル上限 (20回) に達すると新規 IP もロックされること
+        let state2 = make_test_state();
+        for i in 1..=20u8 {
+            let ip: IpAddr = format!("10.0.0.{i}").parse().unwrap();
+            let _ = state2.record_pin_failure(ip);
+        }
+        let fresh_ip: IpAddr = "10.0.1.99".parse().unwrap();
+        assert!(
+            state2.check_pin_rate_limit(fresh_ip).is_some(),
+            "グローバル失敗上限超過時に新規 IP もロックされること"
+        );
+    }
+
+    #[test]
     fn test_overlay_html_cache_busting_and_sync_mods_guards() {
         let ver = crate::updater::CURRENT_APP_VERSION;
         let expected_script = format!("src=\"/overlay/stosup-overlay.js?v={}\"", ver);
@@ -2414,5 +2881,41 @@ mod tests {
             closed,
             "オーバーレイサーバー停止時に既存 WebSocket 接続が即座にクローズされること"
         );
+    }
+
+    #[tokio::test]
+    async fn test_client_stats_and_channel_breakdown_track_production_and_preview() {
+        let state = make_test_state();
+        let _g_prod_1 = ChannelSubGuard::acquire(
+            Arc::clone(&state.channel_subs),
+            OverlayChannel::Comments,
+        );
+        let _g_prod_2 = ChannelSubGuard::acquire(
+            Arc::clone(&state.channel_subs),
+            OverlayChannel::Poll,
+        );
+        let _g_prev_1 = ChannelSubGuard::acquire(
+            Arc::clone(&state.preview_channel_subs),
+            OverlayChannel::Comments,
+        );
+        state.update_config(OverlayConfig::default()).await;
+
+        let stats = state.client_stats(true, 18765);
+        assert!(stats.server_running);
+        assert_eq!(stats.port, 18765);
+        assert_eq!(stats.production_clients, 2);
+        assert_eq!(stats.preview_clients, 1);
+        assert_eq!(stats.config_update_count, 1);
+
+        let (prod_map, prev_map) = state.channel_breakdown();
+        assert_eq!(prod_map.get("comments"), Some(&1));
+        assert_eq!(prod_map.get("poll"), Some(&1));
+        assert_eq!(prev_map.get("comments"), Some(&1));
+
+        drop(_g_prod_1);
+        drop(_g_prev_1);
+        let stats_after = state.client_stats(true, 18765);
+        assert_eq!(stats_after.production_clients, 1);
+        assert_eq!(stats_after.preview_clients, 0);
     }
 }

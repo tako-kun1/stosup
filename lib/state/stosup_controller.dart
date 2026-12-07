@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io' show exit;
 
 import 'package:flutter/foundation.dart';
@@ -200,6 +201,31 @@ class StosupController extends ChangeNotifier {
 
   AppThemeMode themeMode = AppThemeMode.dark;
 
+  UiPreferences uiPreferences = const UiPreferences(
+    rememberWindowBounds: true,
+    sidebarCollapsed: false,
+    commentFontScale: 'md',
+    quickStartDismissed: false,
+    overlayLiveSync: false,
+  );
+
+  OverlayClientStats overlayClientStats = OverlayClientStats(
+    serverRunning: false,
+    port: 18765,
+    productionClients: 0,
+    previewClients: 0,
+    wsLaggedCount: BigInt.zero,
+    wsSendTimeoutCount: BigInt.zero,
+    wsIdleTimeoutCount: BigInt.zero,
+    configUpdateCount: BigInt.zero,
+  );
+
+  bool overlayHasUnsavedChanges = false;
+  int _activeTabIndex = 0;
+  int _eventReconnectTotalCount = 0;
+  int _overlaySaveCoalescedCount = 0;
+  int _overlaySaveErrorCount = 0;
+
   List<MonetizationItem> monetizationItems = [];
 
   PollState pollState = PollState(
@@ -326,6 +352,14 @@ class StosupController extends ChangeNotifier {
   /// UI 側でトーストやエラー通知を表示するためのコールバック
   void Function(String level, String message)? onNotice;
 
+  /// シェル側へタブ切替を要求するためのコールバック
+  void Function(int tabIndex)? onRequestTabSwitch;
+
+  final Map<int, VoidCallback> _shortcutSaveHandlers = {};
+  final Map<int, VoidCallback> _shortcutSearchHandlers = {};
+  final Map<int, VoidCallback> _shortcutUndoHandlers = {};
+  final Map<int, VoidCallback> _shortcutRedoHandlers = {};
+
   StreamSubscription<AppEvent>? _eventSub;
   Timer? _eventReconnectTimer;
   int _eventReconnectAttempt = 0;
@@ -451,6 +485,7 @@ class StosupController extends ChangeNotifier {
   void _scheduleEventReconnect() {
     if (_isDisposed || _eventReconnectTimer != null) return;
     _eventReconnectAttempt++;
+    _eventReconnectTotalCount++;
     final delaySec = _eventReconnectAttempt.clamp(1, 5);
     _eventReconnectTimer = Timer(Duration(seconds: delaySec), () {
       _eventReconnectTimer = null;
@@ -506,6 +541,8 @@ class StosupController extends ChangeNotifier {
       api.listStreamProfiles(),
       api.listInstalledMods(),
       api.getModsFolderPath(),
+      api.getUiPreferences(),
+      api.getOverlayClientStats(),
     ]);
 
     connectionState = results[0] as ConnectionStateDto;
@@ -533,6 +570,8 @@ class StosupController extends ChangeNotifier {
     streamProfiles = results[22] as List<StreamProfileSummary>;
     installedMods = results[23] as List<InstalledMod>;
     modsFolderPath = results[24] as String;
+    uiPreferences = results[25] as UiPreferences;
+    overlayClientStats = results[26] as OverlayClientStats;
   }
 
   /// 起動直後のバックグラウンドで重い補助データ（フォント列挙・ipconfig・全ユーザー・抽選履歴）を個別に非同期ロード
@@ -693,6 +732,8 @@ class StosupController extends ChangeNotifier {
       api.listStreamSessions(limit: 40),
       api.listInstalledMods(),
       api.getModsFolderPath(),
+      api.getUiPreferences(),
+      api.getOverlayClientStats(),
     ]);
 
     connectionState = results[0] as ConnectionStateDto;
@@ -731,6 +772,8 @@ class StosupController extends ChangeNotifier {
     streamSessions = results[28] as List<StreamSessionSummary>;
     installedMods = results[29] as List<InstalledMod>;
     modsFolderPath = results[30] as String;
+    uiPreferences = results[31] as UiPreferences;
+    overlayClientStats = results[32] as OverlayClientStats;
     if (notify) {
       notifyListeners();
     }
@@ -1808,6 +1851,7 @@ class StosupController extends ChangeNotifier {
     _pendingOverlayNotice = notice;
 
     if (_isSavingOverlayConfig) {
+      _overlaySaveCoalescedCount++;
       await _overlaySaveDrainCompleter?.future;
       return;
     }
@@ -1842,6 +1886,7 @@ class StosupController extends ChangeNotifier {
           _notifyTopics(_overlayConfigTopics);
         } catch (e) {
           if (_isDisposed) return;
+          _overlaySaveErrorCount++;
           lastSuccessNotice = null;
           onNotice?.call('error', e.toString());
         }
@@ -1876,6 +1921,222 @@ class StosupController extends ChangeNotifier {
       (_) => config,
       notice: 'オーバーレイスタジオ設定を保存しました',
     );
+  }
+
+  /// ライブ自動反映用のサイレント保存（成功スナックバーを出さず直列化・合流キュー経由で安全保存）
+  Future<void> saveOverlayConfigSilent(OverlayConfig config) async {
+    await _enqueueOverlayConfigUpdate(
+      (_) => config,
+      notice: null,
+    );
+  }
+
+  // ==================== v0.6.2 UI 使い勝手・OBS接続数・診断レポート・スタイル共有 ====================
+
+  void setActiveTabIndex(int index) {
+    _activeTabIndex = index;
+  }
+
+  void navigateToTab(int tabIndex) {
+    onRequestTabSwitch?.call(tabIndex);
+  }
+
+  void registerScreenShortcuts(
+    int tabIndex, {
+    VoidCallback? onSave,
+    VoidCallback? onSearch,
+    VoidCallback? onUndo,
+    VoidCallback? onRedo,
+  }) {
+    if (onSave != null) _shortcutSaveHandlers[tabIndex] = onSave;
+    if (onSearch != null) _shortcutSearchHandlers[tabIndex] = onSearch;
+    if (onUndo != null) _shortcutUndoHandlers[tabIndex] = onUndo;
+    if (onRedo != null) _shortcutRedoHandlers[tabIndex] = onRedo;
+  }
+
+  void unregisterScreenShortcuts(int tabIndex) {
+    _shortcutSaveHandlers.remove(tabIndex);
+    _shortcutSearchHandlers.remove(tabIndex);
+    _shortcutUndoHandlers.remove(tabIndex);
+    _shortcutRedoHandlers.remove(tabIndex);
+  }
+
+  void dispatchShortcutSave() => _shortcutSaveHandlers[_activeTabIndex]?.call();
+  void dispatchShortcutSearch() =>
+      _shortcutSearchHandlers[_activeTabIndex]?.call();
+  void dispatchShortcutUndo() => _shortcutUndoHandlers[_activeTabIndex]?.call();
+  void dispatchShortcutRedo() => _shortcutRedoHandlers[_activeTabIndex]?.call();
+
+  void setOverlayHasUnsavedChanges(bool dirty) {
+    if (overlayHasUnsavedChanges == dirty) return;
+    overlayHasUnsavedChanges = dirty;
+    _notifyTopics(const [StosupTopic.shell, StosupTopic.overlay]);
+  }
+
+  @visibleForTesting
+  Future<UiPreferences> performSaveUiPreferences(UiPreferences prefs) =>
+      api.saveUiPreferences(prefs: prefs);
+
+  Future<void> updateUiPreferences({
+    bool? rememberWindowBounds,
+    bool? sidebarCollapsed,
+    String? commentFontScale,
+    bool? quickStartDismissed,
+    bool? overlayLiveSync,
+    String? notice,
+  }) async {
+    final next = UiPreferences(
+      rememberWindowBounds:
+          rememberWindowBounds ?? uiPreferences.rememberWindowBounds,
+      sidebarCollapsed: sidebarCollapsed ?? uiPreferences.sidebarCollapsed,
+      commentFontScale: commentFontScale ?? uiPreferences.commentFontScale,
+      quickStartDismissed:
+          quickStartDismissed ?? uiPreferences.quickStartDismissed,
+      overlayLiveSync: overlayLiveSync ?? uiPreferences.overlayLiveSync,
+    );
+    uiPreferences = next;
+    _notifyTopics(const [
+      StosupTopic.shell,
+      StosupTopic.comments,
+      StosupTopic.overlay,
+      StosupTopic.settings,
+    ]);
+    try {
+      final saved = await performSaveUiPreferences(next);
+      if (_isDisposed) return;
+      uiPreferences = saved;
+      _notifyTopics(const [
+        StosupTopic.shell,
+        StosupTopic.comments,
+        StosupTopic.overlay,
+        StosupTopic.settings,
+      ]);
+      if (notice != null) {
+        onNotice?.call('info', notice);
+      }
+    } catch (_) {
+      // テスト用非 FFI 環境などでも UI 操作が止まらないよう楽観更新を維持
+      if (notice != null) {
+        onNotice?.call('info', notice);
+      }
+    }
+  }
+
+  @visibleForTesting
+  Future<OverlayClientStats> performGetOverlayClientStats() =>
+      api.getOverlayClientStats();
+
+  Future<OverlayClientStats> refreshOverlayClientStats() async {
+    try {
+      final next = await performGetOverlayClientStats();
+      if (_isDisposed) return overlayClientStats;
+      if (next != overlayClientStats) {
+        overlayClientStats = next;
+        _notifyTopics(const [StosupTopic.overlay, StosupTopic.shell]);
+      }
+      return overlayClientStats;
+    } catch (_) {
+      return overlayClientStats;
+    }
+  }
+
+  /// 開発者専用診断レポートへ添付する Flutter 側クライアントメタ JSON（個人情報ゼロ）
+  String buildClientDiagnosticMetaJson() {
+    return jsonEncode({
+      'active_tab_index': _activeTabIndex,
+      'theme_mode': themeMode.name,
+      'event_reconnect_total_count': _eventReconnectTotalCount,
+      'overlay_save_coalesced_count': _overlaySaveCoalescedCount,
+      'overlay_save_error_count': _overlaySaveErrorCount,
+      'overlay_has_unsaved_changes': overlayHasUnsavedChanges,
+      'comments_cached_count': comments.length,
+      'users_cached_count': users.length,
+      'system_fonts_count': systemFonts.length,
+      'ui_preferences': {
+        'remember_window_bounds': uiPreferences.rememberWindowBounds,
+        'sidebar_collapsed': uiPreferences.sidebarCollapsed,
+        'comment_font_scale': uiPreferences.commentFontScale,
+        'quick_start_dismissed': uiPreferences.quickStartDismissed,
+        'overlay_live_sync': uiPreferences.overlayLiveSync,
+      },
+    });
+  }
+
+  @visibleForTesting
+  Future<String> performGenerateEncryptedDiagnosticReport(
+    String clientMetaJson,
+  ) =>
+      api.generateEncryptedDiagnosticReport(clientMetaJson: clientMetaJson);
+
+  Future<String?> generateEncryptedDiagnosticReport() async {
+    try {
+      return await performGenerateEncryptedDiagnosticReport(
+        buildClientDiagnosticMetaJson(),
+      );
+    } catch (e) {
+      onNotice?.call('error', '診断レポートの生成に失敗しました: $e');
+      return null;
+    }
+  }
+
+  @visibleForTesting
+  Future<String?> performSaveDiagnosticReportWithDialog(String reportText) =>
+      api.saveDiagnosticReportWithDialog(reportText: reportText);
+
+  Future<bool> saveEncryptedDiagnosticReportToFile() async {
+    final report = await generateEncryptedDiagnosticReport();
+    if (report == null) return false;
+    try {
+      final saved = await performSaveDiagnosticReportWithDialog(report);
+      if (saved != null) {
+        onNotice?.call('success', '暗号化診断レポートを保存しました: $saved');
+        return true;
+      }
+      return false;
+    } catch (e) {
+      onNotice?.call('error', '診断レポートの保存に失敗しました: $e');
+      return false;
+    }
+  }
+
+  @visibleForTesting
+  Future<String?> performExportOverlayStyleJson(
+    String defaultName,
+    String jsonContent,
+  ) =>
+      api.exportOverlayStyleJsonWithDialog(
+        defaultName: defaultName,
+        jsonContent: jsonContent,
+      );
+
+  Future<String?> exportOverlayStyleJson({
+    required String defaultName,
+    required String jsonContent,
+  }) async {
+    try {
+      final saved =
+          await performExportOverlayStyleJson(defaultName, jsonContent);
+      if (saved != null) {
+        onNotice?.call('success', 'スタイル JSON を書き出しました: $saved');
+      }
+      return saved;
+    } catch (e) {
+      onNotice?.call('error', e.toString());
+      return null;
+    }
+  }
+
+  @visibleForTesting
+  Future<String?> performImportOverlayStyleJson() =>
+      api.importOverlayStyleJsonWithDialog();
+
+  Future<String?> importOverlayStyleJson() async {
+    try {
+      return await performImportOverlayStyleJson();
+    } catch (e) {
+      onNotice?.call('error', e.toString());
+      return null;
+    }
   }
 
   // ==================== ローカルネットワーク接続・Web リモコン ====================

@@ -129,9 +129,11 @@ class _ModsScreenState extends State<ModsScreen> {
 
   void _copyUrl(String url, String label) {
     Clipboard.setData(ClipboardData(text: url));
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('$label の URL をコピーしました')),
-    );
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(content: Text('$label の URL をコピーしました')),
+      );
   }
 
   Future<void> _confirmAndImport() async {
@@ -153,7 +155,7 @@ class _ModsScreenState extends State<ModsScreen> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               const Text(
-                'ユーザー作成 MOD（.stosupmod / .zip）には JavaScript・CSS・画像・音声のほか、Stosup 本体のサンドボックス上で動く Rhai ロジックスクリプト（.rhai）が含まれる場合があります。',
+                'ユーザー作成 MOD（.smod / .zip）には JavaScript・CSS・画像・音声のほか、Stosup 本体のサンドボックス上で動く Rhai ロジックスクリプト（.rhai）が含まれる場合があります。',
                 style: TextStyle(fontSize: 13.5, height: 1.5),
               ),
               const SizedBox(height: 10),
@@ -310,7 +312,7 @@ class _ModsScreenState extends State<ModsScreen> {
                   FilledButton.icon(
                     onPressed: _busy ? null : _confirmAndImport,
                     icon: const Icon(Icons.add_box_outlined, size: 17),
-                    label: const Text('MOD を導入 (.stosupmod / .zip)'),
+                    label: const Text('MOD を導入 (.smod / .zip)'),
                   ),
                   OutlinedButton.icon(
                     onPressed: _busy ? null : _reload,
@@ -629,10 +631,9 @@ class _ModsScreenState extends State<ModsScreen> {
                   ),
                 ),
                 const SizedBox(width: 8),
-                if (mod.homepage.startsWith('http://') ||
-                    mod.homepage.startsWith('https://'))
+                if (mod.homepage.startsWith('https://'))
                   IconButton(
-                    tooltip: '配布ページを開く',
+                    tooltip: '配布ページを開く: ${mod.homepage}',
                     onPressed: () => ctrl.openUrl(mod.homepage),
                     icon: const Icon(Icons.open_in_new, size: 18),
                   ),
@@ -664,19 +665,72 @@ class _ModsScreenState extends State<ModsScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      '読み込みエラー（フォルダ: ${mod.folderName}）',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.bold,
-                        color: p.danger,
-                      ),
+                    Row(
+                      children: [
+                        Icon(Icons.report_problem_outlined,
+                            size: 16, color: p.danger),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            '読み込みエラー（フォルダ: ${mod.folderName}）',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold,
+                              color: p.danger,
+                            ),
+                          ),
+                        ),
+                        TextButton.icon(
+                          style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                          ),
+                          onPressed: () {
+                            Clipboard.setData(
+                              ClipboardData(
+                                text: '[${mod.folderName}] ${mod.loadError!}',
+                              ),
+                            );
+                            ScaffoldMessenger.of(context)
+                              ..hideCurrentSnackBar()
+                              ..showSnackBar(
+                                const SnackBar(
+                                  content: Text('MOD のエラー詳細をコピーしました'),
+                                ),
+                              );
+                          },
+                          icon: const Icon(Icons.content_copy, size: 14),
+                          label: const Text('エラーをコピー',
+                              style: TextStyle(fontSize: 11.5)),
+                        ),
+                        TextButton.icon(
+                          style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                          ),
+                          onPressed: ctrl.openModsFolder,
+                          icon: const Icon(Icons.folder_open_outlined, size: 14),
+                          label: const Text('フォルダを開く',
+                              style: TextStyle(fontSize: 11.5)),
+                        ),
+                      ],
                     ),
-                    const SizedBox(height: 4),
-                    SelectableText(
-                      mod.loadError!,
-                      style: const TextStyle(
-                          fontFamily: 'Consolas', fontSize: 11.5),
+                    const SizedBox(height: 6),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: p.cardBg,
+                        borderRadius: BorderRadius.circular(5),
+                        border:
+                            Border.all(color: p.danger.withValues(alpha: 0.3)),
+                      ),
+                      child: SelectableText(
+                        mod.loadError!,
+                        style: const TextStyle(
+                          fontFamily: 'Consolas',
+                          fontSize: 11.5,
+                          height: 1.45,
+                        ),
+                      ),
                     ),
                   ],
                 ),

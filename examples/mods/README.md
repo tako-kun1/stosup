@@ -18,9 +18,9 @@
 2. 開いたフォルダ（`%APPDATA%\Stosup\mods\`）へ、試したいサンプルのフォルダ（例: `combo-fever-script`）を丸ごとコピーします。
 3. Stosup の **「MOD 管理」** 画面で **「再読み込み」** をクリックすると即座に認識されます。
 
-### 方法 B: パッケージ導入（ZIP / `.stosupmod` として導入する）
-1. 任意のサンプルフォルダを ZIP 圧縮します（拡張子は `.zip` のままでも `.stosupmod` に変更しても導入可能です）。
-2. Stosup の **「MOD 管理」** → **「MOD を導入 (.stosupmod / .zip)」** から選択すると導入されます。
+### 方法 B: パッケージ導入（`.smod` / `.zip` として導入する）
+1. 任意のサンプルフォルダを ZIP 圧縮します（拡張子は `.smod` でも `.zip` のままでも導入可能です）。
+2. Stosup の **「MOD 管理」** → **「MOD を導入 (.smod / .zip)」** から選択すると導入されます。
 
 ## 詳しい作り方
 - 総合ガイド: [`docs/MOD_DEVELOPMENT.md`](../../docs/MOD_DEVELOPMENT.md)

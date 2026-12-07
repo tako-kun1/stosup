@@ -69,9 +69,11 @@ class _QueueScreenState extends State<QueueScreen> {
   void _copyOverlayUrl() {
     final url = '${widget.controller.overlayBaseUrl}/overlay/queue';
     Clipboard.setData(ClipboardData(text: url));
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('エントリーレーンの OBS 用 URL をコピーしました')),
-    );
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        const SnackBar(content: Text('エントリーレーンの OBS 用 URL をコピーしました')),
+      );
   }
 
   Future<void> _openManualAddDialog() async {

@@ -92,10 +92,29 @@
 
   function assetUrl(modId, relativePath) {
     const id = encodeURIComponent(String(modId || '').trim());
+    // セグメント単位でエンコードし `.` / `..` / 空セグメントを除去（パス走査・クエリ注入防止）
     const rel = String(relativePath || '')
       .trim()
-      .replace(/^\/+/, '');
+      .split(/[\\/]+/)
+      .filter((seg) => seg && seg !== '.' && seg !== '..')
+      .map((seg) => encodeURIComponent(seg))
+      .join('/');
     return `/mods/${id}/${rel}`;
+  }
+
+  // 再生対象を自サーバーの /mods/ ・ /media/ 配下と data: 音声に限定する
+  function isAllowedAudioUrl(url) {
+    const s = String(url || '').trim();
+    if (/^data:audio\//i.test(s)) return true;
+    try {
+      const u = new URL(s, document.baseURI || location.href);
+      return (
+        u.origin === location.origin &&
+        (u.pathname.startsWith('/mods/') || u.pathname.startsWith('/media/'))
+      );
+    } catch (_) {
+      return false;
+    }
   }
 
   function getQueryParams() {
@@ -113,6 +132,7 @@
 
   async function playAudio(url, volume0to100) {
     if (!url) return;
+    if (!isAllowedAudioUrl(url)) return;
     const vol = Math.max(0, Math.min(1, Number(volume0to100 ?? 80) / 100));
     if (vol <= 0) return;
     try {

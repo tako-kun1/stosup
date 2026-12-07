@@ -247,7 +247,7 @@
         cardMap.set(c.id, entry);
       }
 
-      const accent = c.accent_color || '#d93829';
+      const accent = StosupOverlay.safeCssColor(c.accent_color, '#d93829');
       if (entry.card.style.getPropertyValue('--accent') !== accent) {
         entry.card.style.setProperty('--accent', accent);
       }

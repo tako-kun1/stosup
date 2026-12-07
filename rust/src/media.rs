@@ -52,12 +52,45 @@ pub fn content_type_for_file_name(file_name: &str) -> &'static str {
     }
 }
 
-/// パストラバーサルを防止した安全なファイル名チェック
+/// Windows 予約デバイス名（ファイルアクセス時のハング・異常挙動を防止）
+const WINDOWS_RESERVED_NAMES: &[&str] = &[
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+];
+
+/// メディアファイルの最大許容サイズ（ローカル取り込み: 128 MiB / Web リモコン経由: 64 MiB）
+const MAX_LOCAL_IMPORT_MEDIA_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_REMOTE_UPLOAD_MEDIA_BYTES: usize = 64 * 1024 * 1024;
+
+/// パストラバーサル・Windows 予約デバイス名・NTFS ADS を防止した安全なファイル名チェック
 pub fn is_safe_stored_file_name(name: &str) -> bool {
     if name.is_empty() || name.len() > 160 {
         return false;
     }
-    if name.contains('/') || name.contains('\\') || name.contains("..") || name.contains('\0') {
+    if name.trim() != name || name.ends_with('.') || name.ends_with(' ') {
+        return false;
+    }
+    if name.contains('/')
+        || name.contains('\\')
+        || name.contains("..")
+        || name.contains('\0')
+        || name.contains(':')
+    {
+        return false;
+    }
+    if name
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '<' | '>' | '"' | '|' | '?' | '*'))
+    {
+        return false;
+    }
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end_matches(' ')
+        .to_ascii_uppercase();
+    if WINDOWS_RESERVED_NAMES.contains(&stem.as_str()) {
         return false;
     }
     Path::new(name).file_name().and_then(|s| s.to_str()) == Some(name)
@@ -72,6 +105,13 @@ pub fn import_media_file(media_dir: &Path, source_path: &str) -> Result<Imported
     let src = PathBuf::from(trimmed);
     if !src.is_file() {
         return Err(anyhow!("指定されたファイルが見つかりません: {}", trimmed));
+    }
+    let src_meta = std::fs::metadata(&src)
+        .with_context(|| format!("ファイル情報の取得に失敗しました: {}", trimmed))?;
+    if src_meta.len() > MAX_LOCAL_IMPORT_MEDIA_BYTES {
+        return Err(anyhow!(
+            "メディアファイルが大きすぎます（上限 128 MB）"
+        ));
     }
 
     let ext = src
@@ -117,6 +157,9 @@ pub fn import_media_bytes(
     if bytes.is_empty() {
         return Err(anyhow!("アップロードされたファイルが空です"));
     }
+    if bytes.len() > MAX_REMOTE_UPLOAD_MEDIA_BYTES {
+        return Err(anyhow!("アップロードファイルが大きすぎます（上限 64 MB）"));
+    }
     let clean_name = Path::new(original_file_name.trim())
         .file_name()
         .and_then(|s| s.to_str())
@@ -130,6 +173,11 @@ pub fn import_media_bytes(
         .and_then(|s| s.to_str())
         .map(|s| s.to_ascii_lowercase())
         .unwrap_or_default();
+    if ext == "svg" {
+        return Err(anyhow!(
+            "セキュリティ保護のため、Web リモコンからの SVG アップロードは許可されていません（PNG / JPG / GIF / WebP をご使用ください）"
+        ));
+    }
     let media_kind = detect_media_kind_from_ext(&ext).ok_or_else(|| {
         anyhow!(
             "対応していないファイル形式です（.{}）。画像（PNG/JPG/GIF/WebP/SVG）、動画（MP4/WebM/MOV）、または音声（MP3/WAV/OGG）を選択してください。",
@@ -306,5 +354,23 @@ mod tests {
         assert_eq!(uploaded.original_file_name, "クラッカー.png");
         assert!(media_dir.join(&uploaded.stored_file_name).is_file());
         remove_stored_media_file(&media_dir, &uploaded.stored_file_name);
+    }
+
+    #[test]
+    fn test_media_rejects_windows_reserved_names_ads_and_remote_svg() {
+        assert!(!is_safe_stored_file_name("CON"));
+        assert!(!is_safe_stored_file_name("AUX.png"));
+        assert!(!is_safe_stored_file_name("CON .png"));
+        assert!(!is_safe_stored_file_name("NUL.mp4"));
+        assert!(!is_safe_stored_file_name("sample.png:ads"));
+        assert!(!is_safe_stored_file_name("sample.png "));
+        assert!(!is_safe_stored_file_name("sample.png."));
+
+        let dir = tempfile::tempdir().unwrap();
+        let media_dir = dir.path().join("stored");
+        assert!(
+            import_media_bytes(&media_dir, "vector.svg", b"<svg onload=alert(1)/>").is_err(),
+            "Web リモコン経由の SVG アップロードは拒否されること"
+        );
     }
 }

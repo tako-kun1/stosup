@@ -44,12 +44,25 @@ pub struct Database {
 }
 
 impl Database {
+    /// データベース接続に SQLite セキュリティ防御オプションを適用する
+    fn apply_security_pragmas(conn: &Connection) -> Result<()> {
+        conn.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
+        conn.execute_batch(
+            "
+            PRAGMA trusted_schema = OFF;
+            PRAGMA cell_size_check = ON;
+            ",
+        )?;
+        Ok(())
+    }
+
     /// ファイルパスを指定してデータベースを開く
     pub fn open<P: AsRef<Path>>(path: P) -> Result<Self> {
         if let Some(parent) = path.as_ref().parent() {
             std::fs::create_dir_all(parent)?;
         }
         let conn = Connection::open(path).context("SQLiteデータベースのオープンに失敗しました")?;
+        Self::apply_security_pragmas(&conn)?;
         let db = Self { conn };
         db.init_schema()?;
         Ok(db)
@@ -59,6 +72,7 @@ impl Database {
     #[cfg(test)]
     pub fn open_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory()?;
+        Self::apply_security_pragmas(&conn)?;
         let db = Self { conn };
         db.init_schema()?;
         Ok(db)
@@ -378,6 +392,19 @@ impl Database {
     where
         F: FnOnce(&Self) -> Result<T>,
     {
+        let valid_name = !name.is_empty()
+            && name.len() <= 64
+            && name
+                .bytes()
+                .next()
+                .map(|b| b.is_ascii_alphabetic() || b == b'_')
+                .unwrap_or(false)
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_');
+        if !valid_name {
+            return Err(anyhow::anyhow!("不正な SAVEPOINT 名が指定されました: {}", name));
+        }
         self.conn.execute_batch(&format!("SAVEPOINT {name};"))?;
         match f(self) {
             Ok(val) => {
@@ -463,6 +490,20 @@ impl Database {
 
     pub fn set_theme_mode(&self, mode: AppThemeMode) -> Result<()> {
         self.set_setting("theme_mode", mode.as_str())
+    }
+
+    pub fn get_ui_preferences(&self) -> Result<crate::models::UiPreferences> {
+        if let Some(json) = self.get_setting("ui_preferences")? {
+            if let Ok(prefs) = serde_json::from_str(&json) {
+                return Ok(prefs);
+            }
+        }
+        Ok(crate::models::UiPreferences::default())
+    }
+
+    pub fn set_ui_preferences(&self, prefs: &crate::models::UiPreferences) -> Result<()> {
+        let json = serde_json::to_string(prefs)?;
+        self.set_setting("ui_preferences", &json)
     }
 
     pub fn get_first_time_config(&self) -> Result<FirstTimeCounterConfig> {
@@ -1505,10 +1546,9 @@ impl Database {
         if dest.exists() {
             let _ = std::fs::remove_file(dest);
         }
-        let escaped = dest.to_string_lossy().replace('\'', "''");
-        let sql = format!("VACUUM INTO '{}'", escaped);
+        let dest_str = dest.to_string_lossy();
         self.conn
-            .execute(&sql, [])
+            .execute("VACUUM INTO ?1", params![dest_str.as_ref()])
             .with_context(|| format!("SQLite スナップショット出力に失敗しました: {}", dest.display()))?;
         Ok(())
     }
@@ -1530,6 +1570,7 @@ impl Database {
             )
         })?;
         self.conn = Connection::open(db_path)?;
+        Self::apply_security_pragmas(&self.conn)?;
         self.init_schema()?;
         Ok(())
     }
@@ -1700,7 +1741,11 @@ impl Database {
 
     pub fn get_obs_ws_config(&self) -> Result<ObsWsConfig> {
         if let Some(raw) = self.get_setting("obs_ws_config")? {
-            if let Ok(cfg) = serde_json::from_str::<ObsWsConfig>(&raw) {
+            if let Ok(mut cfg) = serde_json::from_str::<ObsWsConfig>(&raw) {
+                if !cfg.password.is_empty() {
+                    cfg.password = crate::secret_store::unprotect_secret(&cfg.password)
+                        .unwrap_or_default();
+                }
                 return Ok(cfg);
             }
         }
@@ -1708,7 +1753,11 @@ impl Database {
     }
 
     pub fn set_obs_ws_config(&self, cfg: &ObsWsConfig) -> Result<()> {
-        let json = serde_json::to_string(cfg)?;
+        let mut stored = cfg.clone();
+        if !stored.password.is_empty() {
+            stored.password = crate::secret_store::protect_secret(&stored.password)?;
+        }
+        let json = serde_json::to_string(&stored)?;
         self.set_setting("obs_ws_config", &json)
     }
 
@@ -2361,5 +2410,26 @@ mod tests {
         assert_eq!(top2[0].first_time_users, 1);
         assert_eq!(top2[1].session_id, s2);
         assert_eq!(top2[1].total_comments, 1);
+    }
+
+    #[test]
+    fn test_ui_preferences_persistence_roundtrip() {
+        let db = Database::open_in_memory().unwrap();
+        let def = db.get_ui_preferences().unwrap();
+        assert!(def.remember_window_bounds);
+        assert!(!def.sidebar_collapsed);
+        assert_eq!(def.comment_font_scale, "md");
+        assert!(!def.quick_start_dismissed);
+        assert!(!def.overlay_live_sync);
+
+        let updated = crate::models::UiPreferences {
+            remember_window_bounds: false,
+            sidebar_collapsed: true,
+            comment_font_scale: "lg".to_string(),
+            quick_start_dismissed: true,
+            overlay_live_sync: true,
+        };
+        db.set_ui_preferences(&updated).unwrap();
+        assert_eq!(db.get_ui_preferences().unwrap(), updated);
     }
 }

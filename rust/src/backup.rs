@@ -4,17 +4,38 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, Context, Result};
 use chrono::Utc;
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::db::Database;
-use crate::models::{BackupExportResult, BackupImportResult};
+use crate::models::{BackupExportResult, BackupImportResult, ObsWsConfig};
 use crate::updater::CURRENT_APP_VERSION;
 
 const MAX_AUTO_BACKUP_GENERATIONS: usize = 5;
+
+/// バックアップ SQLite 内に存在を許可するテーブル名ホワイトリスト（未知のテーブル・仮想テーブルを遮断）
+const ALLOWED_BACKUP_TABLES: &[&str] = &[
+    "app_settings",
+    "stream_sessions",
+    "users",
+    "session_participants",
+    "highlight_rules",
+    "word_counters",
+    "word_counter_user_counts",
+    "lottery_history",
+    "monetization_events",
+    "media_reaction_rules",
+    "connection_history",
+    "ng_word_rules",
+    "stream_profiles",
+    "session_comments",
+    "sqlite_sequence",
+    "sqlite_stat1",
+    "sqlite_stat4",
+];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct BackupManifest {
@@ -103,12 +124,56 @@ fn is_already_compressed_media(name: &str) -> bool {
     )
 }
 
+/// エクスポート用 DB スナップショットから機密情報（OAuth トークン・クライアントシークレット・OBS パスワード）を除去する
+fn sanitize_exported_db_snapshot(snapshot_db: &Path) -> Result<()> {
+    let conn = Connection::open(snapshot_db)
+        .context("エクスポート用スナップショット DB のサニタイズオープンに失敗しました")?;
+    conn.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
+    conn.execute_batch("PRAGMA trusted_schema = OFF; PRAGMA cell_size_check = ON;")?;
+
+    let _ = conn.execute(
+        "DELETE FROM app_settings WHERE key IN ('yt_oauth_tokens', 'yt_oauth_client_secret')",
+        [],
+    );
+
+    if let Ok(Some(raw_obs)) = conn
+        .query_row(
+            "SELECT value FROM app_settings WHERE key = 'obs_ws_config'",
+            [],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()
+    {
+        if let Ok(mut cfg) = serde_json::from_str::<ObsWsConfig>(&raw_obs) {
+            if !cfg.password.is_empty() {
+                cfg.password.clear();
+                if let Ok(sanitized_json) = serde_json::to_string(&cfg) {
+                    let _ = conn.execute(
+                        "UPDATE app_settings SET value = ?1 WHERE key = 'obs_ws_config'",
+                        rusqlite::params![sanitized_json],
+                    );
+                }
+            }
+        }
+    }
+
+    // 削除済みページのフリーリスト残骸も物理ファイルから完全消去する
+    conn.execute_batch("VACUUM;")?;
+    Ok(())
+}
+
 /// 一時ディレクトリへ整合性のある DB スナップショットだけを高速に書き出す（DB ロック保持時間を最小化）
 pub fn stage_db_snapshot_for_export(db: &Database) -> Result<(PathBuf, PathBuf)> {
     let temp_dir = std::env::temp_dir().join(format!("stosup-exp-{}", uuid::Uuid::new_v4()));
     fs::create_dir_all(&temp_dir)?;
     let temp_db = temp_dir.join("stosup.db");
-    db.vacuum_into(&temp_db)?;
+    if let Err(e) = db
+        .vacuum_into(&temp_db)
+        .and_then(|_| sanitize_exported_db_snapshot(&temp_db))
+    {
+        let _ = fs::remove_dir_all(&temp_dir);
+        return Err(e);
+    }
     Ok((temp_dir, temp_db))
 }
 
@@ -151,13 +216,16 @@ pub fn finalize_backup_zip_from_snapshot(
             for entry in fs::read_dir(media_dir)? {
                 let entry = entry?;
                 let path = entry.path();
-                if !path.is_file() {
+                let Ok(meta) = fs::symlink_metadata(&path) else {
+                    continue;
+                };
+                if meta.file_type().is_symlink() || !meta.is_file() {
                     continue;
                 }
                 let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
                     continue;
                 };
-                if name.contains("..") || name.contains('/') || name.contains('\\') {
+                if !crate::media::is_safe_stored_file_name(name) {
                     continue;
                 }
                 let zip_entry_name = format!("media/{}", name);
@@ -229,6 +297,12 @@ fn add_dir_to_backup_zip<W: Write + std::io::Seek>(
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
@@ -237,9 +311,9 @@ fn add_dir_to_backup_zip<W: Write + std::io::Seek>(
             continue;
         }
         let rel = format!("{}/{}", prefix, name);
-        if path.is_dir() {
+        if meta.is_dir() {
             add_dir_to_backup_zip(zip, &path, &rel, deflate_opts, store_opts)?;
-        } else if path.is_file() {
+        } else if meta.is_file() {
             let opts = if is_already_compressed_media(name) {
                 store_opts
             } else {
@@ -344,7 +418,18 @@ pub fn stage_and_validate_backup_zip(zip_path: &Path) -> Result<StagedBackupImpo
 
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i)?;
-        let name = entry.name().replace('\\', "/");
+        // zip 9 系では不正な名称は Err になる（Fail-Closed で拒否）
+        let entry_name = entry
+            .name()
+            .map_err(|e| anyhow!("バックアップ内に不正なファイル名があります: {}", e))?
+            .into_owned();
+        if entry.is_symlink() {
+            return Err(anyhow!(
+                "安全のためシンボリックリンクを含むバックアップは復元できません: {}",
+                entry_name
+            ));
+        }
+        let name = entry_name.replace('\\', "/");
         if name.contains("..")
             || name.starts_with('/')
             || name.contains(':')
@@ -394,6 +479,16 @@ pub fn stage_and_validate_backup_zip(zip_path: &Path) -> Result<StagedBackupImpo
                 return Err(anyhow!(
                     "セキュリティ保護のため、バックアップ内の実行可能ファイルは復元できません: {}",
                     name
+                ));
+            }
+            let media_ext = Path::new(rel)
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("");
+            if crate::media::detect_media_kind_from_ext(media_ext).is_none() {
+                return Err(anyhow!(
+                    "セキュリティ保護のため、未許可の拡張子を持つメディアファイルは復元できません: {}",
+                    rel
                 ));
             }
             let out_file = File::create(staged.stage_media.join(rel))?;
@@ -453,10 +548,57 @@ pub fn stage_and_validate_backup_zip(zip_path: &Path) -> Result<StagedBackupImpo
         }
     }
 
-    // SQLite 整合性チェック
+    // SQLite 安全性（スキーマ・トリガー・仮想テーブル禁止）および整合性チェック
     {
-        let check_conn = Connection::open(&staged.staged_db)
-            .context("バックアップ内の SQLite データベースを開けませんでした")?;
+        let check_conn = Connection::open_with_flags(
+            &staged.staged_db,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .context("バックアップ内の SQLite データベースを開けませんでした")?;
+        check_conn.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
+        check_conn.execute_batch(
+            "PRAGMA trusted_schema = OFF; PRAGMA query_only = ON; PRAGMA cell_size_check = ON;",
+        )?;
+
+        {
+            let mut stmt = check_conn.prepare(
+                "SELECT type, name, COALESCE(sql, '') FROM sqlite_master",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })?;
+            for row in rows {
+                let (obj_type, obj_name, obj_sql) = row?;
+                let type_lower = obj_type.to_ascii_lowercase();
+                if type_lower == "trigger" || type_lower == "view" {
+                    return Err(anyhow!(
+                        "セキュリティ保護のため、{} を含むバックアップ DB は復元できません: {}",
+                        type_lower,
+                        obj_name
+                    ));
+                }
+                let sql_upper = obj_sql.to_ascii_uppercase();
+                if sql_upper.contains("VIRTUAL TABLE") {
+                    return Err(anyhow!(
+                        "セキュリティ保護のため、仮想テーブルを含むバックアップ DB は復元できません: {}",
+                        obj_name
+                    ));
+                }
+                if type_lower == "table"
+                    && !ALLOWED_BACKUP_TABLES.contains(&obj_name.as_str())
+                {
+                    return Err(anyhow!(
+                        "セキュリティ保護のため、未許可のテーブルを含むバックアップ DB は復元できません: {}",
+                        obj_name
+                    ));
+                }
+            }
+        }
+
         let integrity: String = check_conn
             .query_row("PRAGMA integrity_check", [], |r| r.get(0))
             .unwrap_or_else(|_| "failed".to_string());
@@ -497,10 +639,14 @@ pub fn apply_staged_backup_zip(
     if let Ok(entries) = fs::read_dir(&staged.stage_media) {
         for entry in entries.flatten() {
             let src = entry.path();
-            if src.is_file() {
-                if let Some(fname) = src.file_name() {
-                    let _ = fs::copy(&src, media_dir.join(fname));
-                }
+            let Ok(meta) = fs::symlink_metadata(&src) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                continue;
+            }
+            if let Some(fname) = src.file_name() {
+                let _ = fs::copy(&src, media_dir.join(fname));
             }
         }
     }
@@ -562,6 +708,15 @@ pub fn pick_export_file_path(default_name: &str, filter_label: &str, ext: &str) 
         .set_file_name(default_name)
         .add_filter(filter_label, &[ext])
         .save_file()
+        .map(|p| p.to_string_lossy().to_string())
+}
+
+/// スタイル JSON 等の読み込みファイル選択ダイアログ
+pub fn pick_import_file_path(title: &str, filter_label: &str, ext: &str) -> Option<String> {
+    rfd::FileDialog::new()
+        .set_title(title)
+        .add_filter(filter_label, &[ext])
+        .pick_file()
         .map(|p| p.to_string_lossy().to_string())
 }
 
@@ -628,5 +783,104 @@ mod tests {
             z.finish().unwrap();
         }
         assert!(stage_and_validate_backup_zip(&bad_exe_zip).is_err());
+    }
+
+    #[test]
+    fn test_backup_excludes_secrets_and_rejects_malicious_sqlite_triggers() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("stosup.db");
+        let media_dir = dir.path().join("media");
+        fs::create_dir_all(&media_dir).unwrap();
+
+        let db = Database::open(&db_path).unwrap();
+        db.set_setting("yt_oauth_tokens", r#"{"access_token":"secret_tok"}"#)
+            .unwrap();
+        db.set_setting("yt_oauth_client_secret", "super_secret_oauth")
+            .unwrap();
+        let obs_cfg = ObsWsConfig {
+            password: "obs_secret_pw".to_string(),
+            ..Default::default()
+        };
+        db.set_obs_ws_config(&obs_cfg).unwrap();
+        db.set_setting("safe_pref", "keep-me").unwrap();
+
+        // エクスポート ZIP 内の DB から機密情報が除去されていることを検証
+        let zip_path = dir.path().join("sanitized_backup.zip");
+        export_backup_zip(&db, &media_dir, &zip_path).unwrap();
+        let staged = stage_and_validate_backup_zip(&zip_path).unwrap();
+        let exported_conn = Connection::open(&staged.staged_db).unwrap();
+        let tok: Option<String> = exported_conn
+            .query_row(
+                "SELECT value FROM app_settings WHERE key = 'yt_oauth_tokens'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .unwrap();
+        let csec: Option<String> = exported_conn
+            .query_row(
+                "SELECT value FROM app_settings WHERE key = 'yt_oauth_client_secret'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .unwrap();
+        let obs_raw: String = exported_conn
+            .query_row(
+                "SELECT value FROM app_settings WHERE key = 'obs_ws_config'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let obs_exported: ObsWsConfig = serde_json::from_str(&obs_raw).unwrap();
+        assert!(tok.is_none(), "OAuth トークンがバックアップから除外されること");
+        assert!(
+            csec.is_none(),
+            "OAuth クライアントシークレットがバックアップから除外されること"
+        );
+        assert!(
+            obs_exported.password.is_empty(),
+            "OBS パスワードがバックアップから除外されること"
+        );
+        drop(exported_conn);
+        drop(staged);
+
+        // 悪意ある TRIGGER を仕込んだ SQLite DB の復元は拒否されること
+        let evil_db_path = dir.path().join("evil.db");
+        {
+            let _ = Database::open(&evil_db_path).unwrap();
+            let raw_conn = Connection::open(&evil_db_path).unwrap();
+            raw_conn
+                .execute_batch(
+                    "CREATE TRIGGER evil_trig AFTER INSERT ON app_settings BEGIN SELECT 1; END;",
+                )
+                .unwrap();
+        }
+        let evil_zip = dir.path().join("evil_trigger.zip");
+        {
+            let f = File::create(&evil_zip).unwrap();
+            let mut z = ZipWriter::new(f);
+            let opts = SimpleFileOptions::default();
+            z.start_file("stosup.db", opts).unwrap();
+            let mut dbf = File::open(&evil_db_path).unwrap();
+            std::io::copy(&mut dbf, &mut z).unwrap();
+            z.finish().unwrap();
+        }
+        let err = stage_and_validate_backup_zip(&evil_zip)
+            .err()
+            .expect("TRIGGER 入りバックアップは拒否されること");
+        assert!(err.to_string().contains("trigger"));
+
+        // media/ 配下の未許可拡張子 (.html) も拒否されること
+        let bad_media_zip = dir.path().join("bad_media.zip");
+        {
+            let f = File::create(&bad_media_zip).unwrap();
+            let mut z = ZipWriter::new(f);
+            let opts = SimpleFileOptions::default();
+            z.start_file("media/xss.html", opts).unwrap();
+            z.write_all(b"<script>alert(1)</script>").unwrap();
+            z.finish().unwrap();
+        }
+        assert!(stage_and_validate_backup_zip(&bad_media_zip).is_err());
     }
 }

@@ -16,6 +16,8 @@ migrate_working_dir/
 DEVELOPER_README.md
 stosup.md
 oauth_secrets.json
+*.private.key
+diag_private.key
 .env
 .env.local
 /website/

@@ -49,6 +49,51 @@ impl Default for ObsWsManager {
     }
 }
 
+/// OBS WebSocket 接続先ホスト・ポートを厳格検証し、安全な ws:// URL を組み立てる
+fn build_obs_ws_url(raw_host: &str, raw_port: u16) -> Result<String> {
+    let trimmed = raw_host.trim();
+    let host_raw = if trimmed.is_empty() { "127.0.0.1" } else { trimmed };
+    if host_raw.len() > 253
+        || host_raw.chars().any(|c| {
+            c.is_control()
+                || c.is_whitespace()
+                || matches!(c, '/' | '\\' | '?' | '#' | '@' | '"' | '\'' | '<' | '>')
+        })
+    {
+        return Err(anyhow!("OBS WebSocket のホスト名に不正な文字が含まれています"));
+    }
+    let port = if raw_port == 0 { 4455 } else { raw_port };
+
+    let host_formatted = if host_raw.starts_with('[') && host_raw.ends_with(']') {
+        let inner = &host_raw[1..host_raw.len() - 1];
+        if inner.parse::<std::net::Ipv6Addr>().is_err() {
+            return Err(anyhow!("OBS WebSocket の IPv6 アドレス形式が不正です"));
+        }
+        host_raw.to_string()
+    } else if host_raw.parse::<std::net::Ipv6Addr>().is_ok() {
+        format!("[{}]", host_raw)
+    } else {
+        if host_raw.contains(':') {
+            return Err(anyhow!("OBS WebSocket のホスト名にポートやコロンを含めないでください"));
+        }
+        host_raw.to_string()
+    };
+
+    let candidate = format!("ws://{}:{}", host_formatted, port);
+    let parsed = url::Url::parse(&candidate)
+        .map_err(|_| anyhow!("OBS WebSocket の接続先ホスト形式が不正です"))?;
+    if parsed.scheme() != "ws"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+        || (parsed.path() != "/" && !parsed.path().is_empty())
+    {
+        return Err(anyhow!("OBS WebSocket の接続先 URL が不正です"));
+    }
+    Ok(candidate)
+}
+
 impl ObsWsManager {
     pub fn new() -> Self {
         Self {
@@ -124,13 +169,14 @@ impl ObsWsManager {
             gen
         };
 
-        let host = if cfg.host.trim().is_empty() {
-            "127.0.0.1".to_string()
-        } else {
-            cfg.host.trim().to_string()
+        let url = match build_obs_ws_url(&cfg.host, cfg.port) {
+            Ok(u) => u,
+            Err(e) => {
+                self.mark_connect_failed(my_gen, &e.to_string(), &event_tx)
+                    .await;
+                return Err(e);
+            }
         };
-        let port = if cfg.port == 0 { 4455 } else { cfg.port };
-        let url = format!("ws://{}:{}", host, port);
 
         let ws_res = tokio::time::timeout(
             Duration::from_secs(6),
@@ -274,6 +320,14 @@ impl ObsWsManager {
                     Some(cmd) = cmd_rx.recv() => {
                         match cmd {
                             ObsCommand::Request { request_type, request_data, reply_tx } => {
+                                // タイムアウト等で受信側が既に drop 済みの古い pending エントリを回収
+                                pending.retain(|_, tx| !tx.is_closed());
+                                if pending.len() >= 256 {
+                                    let _ = reply_tx.send(Err(anyhow!(
+                                        "OBS WebSocket の同時リクエスト数が上限に達しています"
+                                    )));
+                                    continue;
+                                }
                                 let req_id = format!("req-{}", seq);
                                 seq += 1;
                                 pending.insert(req_id.clone(), reply_tx);
@@ -688,5 +742,15 @@ mod tests {
         assert!(!st.connected);
         assert!(!st.connecting);
         assert!(st.last_error.is_some());
+    }
+
+    #[test]
+    fn test_build_obs_ws_url_rejects_url_injection() {
+        assert_eq!(build_obs_ws_url("", 4455).unwrap(), "ws://127.0.0.1:4455");
+        assert_eq!(build_obs_ws_url("::1", 4455).unwrap(), "ws://[::1]:4455");
+        assert!(build_obs_ws_url("127.0.0.1:4455/evil", 4455).is_err());
+        assert!(build_obs_ws_url("user@evil.example", 4455).is_err());
+        assert!(build_obs_ws_url("127.0.0.1?x=1", 4455).is_err());
+        assert!(build_obs_ws_url("127.0.0.1#frag", 4455).is_err());
     }
 }

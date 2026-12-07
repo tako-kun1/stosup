@@ -290,7 +290,11 @@ pub fn build_on_air_report(db: &Database, session_id: &str) -> Result<OnAirRepor
 
 fn csv_escape(s: &str) -> Cow<'_, str> {
     // Excel / スプレッドシートの CSV Formula Injection 対策（先頭の数式開始文字を無害化）
-    let needs_formula_guard = s.starts_with(['=', '+', '-', '@', '\t', '\r']);
+    // 先頭空白・改行をトリムして解釈する表計算ソフト対策として、トリム後の先頭文字も検査する
+    let needs_formula_guard = s.starts_with(['=', '+', '-', '@', '\t', '\r', '\n'])
+        || s
+            .trim_start()
+            .starts_with(['=', '+', '-', '@', '\u{FF1D}', '\u{FF0B}', '\u{FF0D}', '\u{FF20}']);
     let needs_quotes =
         s.contains(',') || s.contains('"') || s.contains('\n') || s.contains('\r');
     if needs_formula_guard {
@@ -356,6 +360,15 @@ pub fn write_session_json_from_rows(
 mod tests {
     use super::*;
     use crate::models::{PlatformKind, RawIncomingComment};
+
+    #[test]
+    fn test_csv_escape_formula_guard_with_leading_whitespace() {
+        assert_eq!(csv_escape("=CMD()"), "'=CMD()");
+        assert_eq!(csv_escape(" =CMD()"), "' =CMD()");
+        assert_eq!(csv_escape("\n@SUM(A1)"), "\"'\n@SUM(A1)\"");
+        assert_eq!(csv_escape("\u{FF1D}1+1"), "'\u{FF1D}1+1");
+        assert_eq!(csv_escape("こんにちは"), "こんにちは");
+    }
 
     fn mk_raw(id: &str, uid: &str, name: &str, msg: &str, ts: i64) -> RawIncomingComment {
         RawIncomingComment {

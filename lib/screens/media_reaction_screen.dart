@@ -1095,22 +1095,26 @@ class _ReactionStageRuleEditorDialogState
   Future<void> _save() async {
     if (_effectType == MediaEffectType.mod &&
         (_modId.trim().isEmpty || _modEffectId.trim().isEmpty)) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('カスタム MOD 演出を選択してください（未導入の場合は「MOD 管理」画面から導入できます）'),
-        ),
-      );
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text('カスタム MOD 演出を選択してください（未導入の場合は「MOD 管理」画面から導入できます）'),
+          ),
+        );
       return;
     }
     if (_effectType == MediaEffectType.fixed &&
         _storedFileName.isEmpty &&
         _soundStoredFileName.isEmpty &&
         _captionCtrl.text.trim().isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('固定表示では画像・動画・音声ファイルまたはテロップを設定してください'),
-        ),
-      );
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(
+            content: Text('固定表示では画像・動画・音声ファイルまたはテロップを設定してください'),
+          ),
+        );
       return;
     }
 
@@ -1189,7 +1193,7 @@ class _ReactionStageRuleEditorDialogState
           border: Border.all(color: p.border),
         ),
         child: Text(
-          '有効なリアクション演出 MOD がまだ導入されていません。\n左メニューの「MOD 管理」画面から .stosupmod / .zip を導入してください。',
+          '有効なリアクション演出 MOD がまだ導入されていません。\n左メニューの「MOD 管理」画面から .smod / .zip を導入してください。',
           style: TextStyle(fontSize: 12.5, color: p.textSecondary),
         ),
       );

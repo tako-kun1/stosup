@@ -27,6 +27,27 @@ impl ProviderConnection {
 /// コメント受信チャネル送信側エイリアス
 pub type IncomingCommentTx = mpsc::UnboundedSender<RawIncomingComment>;
 
+fn is_youtube_domain(host: &str) -> bool {
+    let lower = host.to_ascii_lowercase();
+    lower == "youtube.com" || lower.ends_with(".youtube.com")
+}
+
+fn is_youtu_be_domain(host: &str) -> bool {
+    let lower = host.to_ascii_lowercase();
+    lower == "youtu.be" || lower.ends_with(".youtu.be")
+}
+
+fn is_safe_youtube_path_token(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 100
+        && !s.contains("..")
+        && !s.chars().any(|c| {
+            c.is_control()
+                || c.is_whitespace()
+                || matches!(c, '/' | '\\' | '?' | '#' | '&' | '%' | '"' | '\'' | '<' | '>')
+        })
+}
+
 /// YouTube の配信URLまたは動画ID文字列から11文字の video_id を抽出する
 pub fn extract_youtube_video_id(input: &str) -> Result<String> {
     let trimmed = input.trim();
@@ -40,29 +61,33 @@ pub fn extract_youtube_video_id(input: &str) -> Result<String> {
         return Ok(trimmed.to_string());
     }
 
-    // URLとしてパース
+    // URLとしてパース（YouTube 公式ドメインかつ http/https のみ許可）
     if let Ok(parsed) = url::Url::parse(trimmed) {
-        // ?v=XXXXXXXXXXX
-        for (k, v) in parsed.query_pairs() {
-            if k == "v" && id_only.is_match(&v) {
-                return Ok(v.into_owned());
-            }
-        }
-        // パスセグメントから /live/<id>, /embed/<id>, /video/<id>, /shorts/<id>, youtu.be/<id>
-        if let Some(segments) = parsed.path_segments() {
-            let segs: Vec<&str> = segments.collect();
-            if parsed.host_str().unwrap_or("").contains("youtu.be") {
-                if let Some(first) = segs.first() {
-                    if id_only.is_match(first) {
-                        return Ok((*first).to_string());
-                    }
+        let host = parsed.host_str().unwrap_or("");
+        let valid_scheme = matches!(parsed.scheme(), "https" | "http");
+        if valid_scheme && (is_youtube_domain(host) || is_youtu_be_domain(host)) {
+            // ?v=XXXXXXXXXXX
+            for (k, v) in parsed.query_pairs() {
+                if k == "v" && id_only.is_match(&v) {
+                    return Ok(v.into_owned());
                 }
             }
-            for window in segs.windows(2) {
-                if matches!(window[0], "live" | "embed" | "video" | "shorts")
-                    && id_only.is_match(window[1])
-                {
-                    return Ok(window[1].to_string());
+            // パスセグメントから /live/<id>, /embed/<id>, /video/<id>, /shorts/<id>, youtu.be/<id>
+            if let Some(segments) = parsed.path_segments() {
+                let segs: Vec<&str> = segments.collect();
+                if is_youtu_be_domain(host) {
+                    if let Some(first) = segs.first() {
+                        if id_only.is_match(first) {
+                            return Ok((*first).to_string());
+                        }
+                    }
+                }
+                for window in segs.windows(2) {
+                    if matches!(window[0], "live" | "embed" | "video" | "shorts")
+                        && id_only.is_match(window[1])
+                    {
+                        return Ok(window[1].to_string());
+                    }
                 }
             }
         }
@@ -95,12 +120,14 @@ pub fn parse_youtube_input_target(input: &str) -> Result<YouTubeInputTarget> {
     }
 
     // @handle 直接入力
-    if trimmed.starts_with('@') && trimmed.len() >= 2 && !trimmed.contains(char::is_whitespace) {
+    if trimmed.starts_with('@') {
         let handle = trimmed.trim_end_matches('/');
-        return Ok(YouTubeInputTarget::ChannelLiveUrl(format!(
-            "https://www.youtube.com/{}/live",
-            handle
-        )));
+        if handle.len() >= 2 && is_safe_youtube_path_token(handle) {
+            return Ok(YouTubeInputTarget::ChannelLiveUrl(format!(
+                "https://www.youtube.com/{}/live",
+                handle
+            )));
+        }
     }
 
     // UC... チャンネルID直接入力 (24文字)
@@ -114,20 +141,23 @@ pub fn parse_youtube_input_target(input: &str) -> Result<YouTubeInputTarget> {
 
     // チャンネルURL (/channel/UC..., /@handle, /c/..., /user/...)
     if let Ok(parsed) = url::Url::parse(trimmed) {
-        let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
-        if host.contains("youtube.com") {
+        let host = parsed.host_str().unwrap_or("");
+        if matches!(parsed.scheme(), "https" | "http") && is_youtube_domain(host) {
             let segs: Vec<&str> = parsed
                 .path_segments()
                 .map(|s| s.filter(|p| !p.is_empty()).collect())
                 .unwrap_or_default();
             if let Some(first) = segs.first() {
-                if first.starts_with('@') {
+                if first.starts_with('@') && is_safe_youtube_path_token(first) {
                     return Ok(YouTubeInputTarget::ChannelLiveUrl(format!(
                         "https://www.youtube.com/{}/live",
                         first
                     )));
                 }
-                if matches!(*first, "channel" | "c" | "user") && segs.len() >= 2 {
+                if matches!(*first, "channel" | "c" | "user")
+                    && segs.len() >= 2
+                    && is_safe_youtube_path_token(segs[1])
+                {
                     return Ok(YouTubeInputTarget::ChannelLiveUrl(format!(
                         "https://www.youtube.com/{}/{}/live",
                         first, segs[1]
@@ -194,5 +224,12 @@ mod tests {
             parse_youtube_input_target("dQw4w9WgXcQ").unwrap(),
             YouTubeInputTarget::VideoId("dQw4w9WgXcQ".to_string())
         );
+
+        // 偽装ドメインやパスインジェクション付きハンドルを拒否
+        assert!(extract_youtube_video_id("https://evil-youtube.com/watch?v=dQw4w9WgXcQ").is_err());
+        assert!(extract_youtube_video_id("https://evil-youtu.be/dQw4w9WgXcQ").is_err());
+        assert!(parse_youtube_input_target("https://notyoutube.com/@handle").is_err());
+        assert!(parse_youtube_input_target("@bad/../../admin").is_err());
+        assert!(parse_youtube_input_target("@bad?foo=bar").is_err());
     }
 }

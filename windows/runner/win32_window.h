@@ -90,7 +90,11 @@ class Win32Window {
   // Update the window frame's theme to match the system theme.
   static void UpdateTheme(HWND const window);
 
+  // Save current window position, size and maximized state if enabled.
+  void SaveWindowBounds() const;
+
   bool quit_on_close_ = false;
+  bool restored_maximized_ = false;
 
   // window handle for top level window.
   HWND window_handle_ = nullptr;

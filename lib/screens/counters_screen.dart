@@ -425,12 +425,13 @@ class CountersScreen extends StatelessWidget {
                                             Clipboard.setData(
                                                 ClipboardData(text: singleUrl));
                                             ScaffoldMessenger.of(context)
-                                                .showSnackBar(
-                                              const SnackBar(
-                                                content: Text(
-                                                    '単体カウンター用 OBS URL をコピーしました'),
-                                              ),
-                                            );
+                                              ..hideCurrentSnackBar()
+                                              ..showSnackBar(
+                                                const SnackBar(
+                                                  content: Text(
+                                                      '単体カウンター用 OBS URL をコピーしました'),
+                                                ),
+                                              );
                                           },
                                           icon:
                                               const Icon(Icons.link, size: 18),

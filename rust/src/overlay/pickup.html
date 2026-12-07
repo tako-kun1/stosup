@@ -271,8 +271,9 @@
 
     const shell = document.createElement('div');
     shell.className = 'pickup-shell';
-    if (c.event_accent_color) {
-      shell.style.setProperty('--accent', c.event_accent_color);
+    const safeAccent = StosupOverlay.safeCssColor(c.event_accent_color, '');
+    if (safeAccent) {
+      shell.style.setProperty('--accent', safeAccent);
     }
 
     const plate = document.createElement('div');
@@ -280,8 +281,7 @@
 
     const img = document.createElement('img');
     img.className = 'pickup-avatar';
-    img.src = c.user_icon_url || StosupOverlay.fallbackAvatar(c.user_name);
-    img.onerror = () => { img.src = StosupOverlay.fallbackAvatar(c.user_name); };
+    StosupOverlay.applyAvatarImg(img, c.user_icon_url, c.user_name);
     plate.appendChild(img);
 
     const author = document.createElement('span');

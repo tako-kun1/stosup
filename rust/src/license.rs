@@ -94,7 +94,11 @@ pub fn extract_title(normalized: &str) -> String {
 
 /// GitHub 上の最新 License.md をオンライン取得する（オフライン・障害時は None）
 pub async fn fetch_remote_license_md() -> Option<String> {
+    use futures_util::StreamExt;
+    const MAX_REMOTE_LICENSE_BYTES: usize = 512 * 1024;
+
     let client = reqwest::Client::builder()
+        .https_only(true)
         .user_agent(format!("Stosup/{}", CURRENT_APP_VERSION))
         .timeout(Duration::from_secs(3))
         .build()
@@ -109,7 +113,23 @@ pub async fn fetch_remote_license_md() -> Option<String> {
     if !resp.status().is_success() {
         return None;
     }
-    let body = resp.text().await.ok()?;
+    if resp
+        .content_length()
+        .map(|n| n > MAX_REMOTE_LICENSE_BYTES as u64)
+        .unwrap_or(false)
+    {
+        return None;
+    }
+    let mut raw_bytes = Vec::new();
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.ok()?;
+        if raw_bytes.len().saturating_add(chunk.len()) > MAX_REMOTE_LICENSE_BYTES {
+            return None;
+        }
+        raw_bytes.extend_from_slice(&chunk);
+    }
+    let body = String::from_utf8(raw_bytes).ok()?;
     let normalized = normalize_license_text(&body);
     // エラーページや不正レスポンスを弾く最低限の妥当性チェック
     if normalized.len() < 120

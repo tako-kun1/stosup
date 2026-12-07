@@ -354,7 +354,7 @@
       opts.forEach((opt, idx) => {
         const row = document.createElement('div');
         row.className = 'poll-opt';
-        row.style.setProperty('--opt-color', opt.color || '#d93829');
+        row.style.setProperty('--opt-color', StosupOverlay.safeCssColor(opt.color, '#d93829'));
 
         const bar = document.createElement('div');
         bar.className = 'poll-bar';

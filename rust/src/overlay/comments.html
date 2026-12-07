@@ -274,8 +274,8 @@
     document.documentElement.style.setProperty('--page-bg', StosupOverlay.resolveBg(urlBg || config.comments_bg_color));
     StosupOverlay.applyFont(urlFont || config.comments_font_family);
     if (theme === 'broadcast') {
-      document.documentElement.style.setProperty('--default-bg', config.default_bubble_bg || 'rgba(17,19,23,0.92)');
-      document.documentElement.style.setProperty('--default-fg', config.default_text_color || '#f7f8fa');
+      document.documentElement.style.setProperty('--default-bg', StosupOverlay.safeCssColor(config.default_bubble_bg, 'rgba(17,19,23,0.92)'));
+      document.documentElement.style.setProperty('--default-fg', StosupOverlay.safeCssColor(config.default_text_color, '#f7f8fa'));
     } else {
       document.documentElement.style.removeProperty('--default-bg');
       document.documentElement.style.removeProperty('--default-fg');
@@ -303,8 +303,7 @@
     if (config.show_icons) {
       const img = document.createElement('img');
       img.className = 'avatar';
-      img.src = c.user_icon_url || StosupOverlay.fallbackAvatar(c.user_name);
-      img.onerror = () => { img.src = StosupOverlay.fallbackAvatar(c.user_name); };
+      StosupOverlay.applyAvatarImg(img, c.user_icon_url, c.user_name);
       row.appendChild(img);
     }
 
@@ -312,14 +311,18 @@
     bubble.className = 'bubble';
     if (c.event_kind) {
       bubble.classList.add('monetization');
-      if (c.event_accent_color) {
-        bubble.style.setProperty('--event-accent', c.event_accent_color);
+      const safeEventAccent = StosupOverlay.safeCssColor(c.event_accent_color, '');
+      if (safeEventAccent) {
+        bubble.style.setProperty('--event-accent', safeEventAccent);
       }
     }
-    if (c.bubble_bg_color) bubble.style.background = c.bubble_bg_color;
-    if (c.bubble_text_color) bubble.style.color = c.bubble_text_color;
-    if (c.bubble_border_color) {
-      bubble.style.borderLeftColor = c.bubble_border_color;
+    const safeBubbleBg = StosupOverlay.safeCssColor(c.bubble_bg_color, '');
+    if (safeBubbleBg) bubble.style.background = safeBubbleBg;
+    const safeBubbleText = StosupOverlay.safeCssColor(c.bubble_text_color, '');
+    if (safeBubbleText) bubble.style.color = safeBubbleText;
+    const safeBubbleBorder = StosupOverlay.safeCssColor(c.bubble_border_color, '');
+    if (safeBubbleBorder) {
+      bubble.style.borderLeftColor = safeBubbleBorder;
     }
 
     const header = document.createElement('div');

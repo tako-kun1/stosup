@@ -25,6 +25,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late TextEditingController _pinCtrl;
   String _lastSyncedPin = '';
   bool _obscureSecret = true;
+  bool _generatingDiag = false;
+  String? _lastGeneratedDiagSummary;
 
   @override
   void initState() {
@@ -45,9 +47,50 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   void _copyText(String text, String label) {
     Clipboard.setData(ClipboardData(text: text));
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('$label をコピーしました')),
-    );
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(content: Text('$label をコピーしました')),
+      );
+  }
+
+  Future<void> _copyEncryptedDiagnosticReport(StosupController ctrl) async {
+    if (_generatingDiag) return;
+    setState(() => _generatingDiag = true);
+    try {
+      final report = await ctrl.generateEncryptedDiagnosticReport();
+      if (!mounted || report == null) return;
+      await Clipboard.setData(ClipboardData(text: report));
+      final headerLine = report
+          .split('\n')
+          .firstWhere((l) => l.startsWith('Version:'), orElse: () => '');
+      setState(() {
+        _lastGeneratedDiagSummary = headerLine.isNotEmpty
+            ? headerLine
+            : '暗号化診断レポートを生成・コピーしました（${report.length} 文字）';
+      });
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            const SnackBar(
+              content: Text('開発者専用・暗号化診断レポートをクリップボードにコピーしました'),
+            ),
+          );
+      }
+    } finally {
+      if (mounted) setState(() => _generatingDiag = false);
+    }
+  }
+
+  Future<void> _saveEncryptedDiagnosticReport(StosupController ctrl) async {
+    if (_generatingDiag) return;
+    setState(() => _generatingDiag = true);
+    try {
+      await ctrl.saveEncryptedDiagnosticReportToFile();
+    } finally {
+      if (mounted) setState(() => _generatingDiag = false);
+    }
   }
 
   Future<void> _updateRemoteConfig(
@@ -428,6 +471,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
             ),
           ),
+          const SizedBox(height: 14),
+
+          // ウィンドウ記憶 ＆ キーボードショートカットカード
+          _buildUsabilityAndShortcutsCard(context, ctrl, p),
           const SizedBox(height: 14),
 
           // ローカルネットワーク (LAN) 接続 ＆ Web リモコン設定カード
@@ -885,6 +932,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           const SizedBox(height: 14),
 
+          // トラブルシュート・暗号化診断レポートカード
+          _buildDiagnosticReportCard(context, ctrl, p),
+          const SizedBox(height: 14),
+
           // 対応プラットフォーム状況カード
           Card(
             child: Padding(
@@ -934,6 +985,232 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildUsabilityAndShortcutsCard(
+    BuildContext context,
+    StosupController ctrl,
+    StosupPalette p,
+  ) {
+    final prefs = ctrl.uiPreferences;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.keyboard_outlined, color: p.accent, size: 20),
+                const SizedBox(width: 8),
+                const Text(
+                  'ウィンドウ記憶 ＆ ショートカット',
+                  style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.bold),
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'デスクトップ作業時のウィンドウ復元やサイドバー表示・キーボード操作を設定できます。',
+              style: TextStyle(fontSize: 12.5, color: p.textSecondary),
+            ),
+            const SizedBox(height: 8),
+            const Divider(height: 1),
+            SwitchListTile(
+              key: const Key('remember_window_bounds_switch'),
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              secondary: const Icon(Icons.desktop_windows_outlined, size: 20),
+              title: const Text('ウィンドウ位置・サイズ・最大化状態を記憶する'),
+              subtitle: const Text(
+                '次回起動時に前回の位置とサイズを自動復元します（マルチモニタ変更時は画面内へ安全に補正）',
+              ),
+              value: prefs.rememberWindowBounds,
+              onChanged: (v) => ctrl.updateUiPreferences(
+                rememberWindowBounds: v,
+                notice: v
+                    ? 'ウィンドウ位置・サイズの記憶をオンにしました'
+                    : 'ウィンドウ位置・サイズの記憶をオフにしました',
+              ),
+            ),
+            const Divider(height: 1),
+            SwitchListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              secondary: const Icon(Icons.view_sidebar_outlined, size: 20),
+              title: const Text('サイドバーをアイコンのみに折りたたむ'),
+              subtitle: const Text(
+                '配信中にトークモニターやオーバーレイスタジオの作業領域を広く確保できます',
+              ),
+              value: prefs.sidebarCollapsed,
+              onChanged: (v) => ctrl.updateUiPreferences(sidebarCollapsed: v),
+            ),
+            const Divider(height: 18),
+            Text(
+              'アプリ内キーボードショートカット',
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.bold,
+                color: p.textSecondary,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 10,
+              runSpacing: 8,
+              children: [
+                _ShortcutLegendChip(
+                  keys: 'Ctrl + S',
+                  label: 'オーバーレイ設定を保存',
+                ),
+                _ShortcutLegendChip(
+                  keys: 'Ctrl + F',
+                  label: 'トークモニター検索へフォーカス',
+                ),
+                _ShortcutLegendChip(
+                  keys: 'Ctrl + Z',
+                  label: 'スタイル編集を元に戻す',
+                ),
+                _ShortcutLegendChip(
+                  keys: 'Ctrl + Y',
+                  label: 'スタイル編集をやり直す',
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDiagnosticReportCard(
+    BuildContext context,
+    StosupController ctrl,
+    StosupPalette p,
+  ) {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.monitor_heart_outlined, color: p.accent, size: 20),
+                const SizedBox(width: 8),
+                const Expanded(
+                  child: Text(
+                    'トラブルシュート・暗号化診断レポート',
+                    style:
+                        TextStyle(fontSize: 15.5, fontWeight: FontWeight.bold),
+                  ),
+                ),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: p.accent.withValues(alpha: 0.14),
+                    borderRadius: BorderRadius.circular(4),
+                    border: Border.all(color: p.accent.withValues(alpha: 0.4)),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.lock_outline, size: 13, color: p.accent),
+                      const SizedBox(width: 4),
+                      Text(
+                        '開発者専用 暗号化出力',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: p.accent,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Text(
+              '不具合や動作不良を報告する際に、原因調査用の詳細ログ・OBS 接続統計・設定構成・MOD 読み込み状況を 1 クリックで生成できます。'
+              '詳細データは開発者専用の公開鍵（X25519 + ChaCha20-Poly1305）で暗号化され、第三者が中身を解読することはできません。',
+              style:
+                  TextStyle(fontSize: 12.5, color: p.textSecondary, height: 1.5),
+            ),
+            const SizedBox(height: 8),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: p.subtleBg.withValues(alpha: 0.6),
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(color: p.border),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(Icons.verified_user_outlined,
+                      size: 16, color: p.success),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'プライバシー保護: Google OAuth トークン／シークレット・Web リモコン PIN・配信者メモ・コメント本文・視聴者個人情報・PC ユーザー名は暗号化前の段階で自動的に除外またはマスクされます。',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: p.textSecondary,
+                        height: 1.45,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 10,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                FilledButton.icon(
+                  key: const Key('copy_diag_report_btn'),
+                  onPressed: _generatingDiag
+                      ? null
+                      : () => _copyEncryptedDiagnosticReport(ctrl),
+                  icon: _generatingDiag
+                      ? const SizedBox(
+                          width: 15,
+                          height: 15,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.content_copy, size: 16),
+                  label: const Text('暗号化診断レポートをコピー'),
+                ),
+                OutlinedButton.icon(
+                  key: const Key('save_diag_report_btn'),
+                  onPressed: _generatingDiag
+                      ? null
+                      : () => _saveEncryptedDiagnosticReport(ctrl),
+                  icon: const Icon(Icons.download_outlined, size: 16),
+                  label: const Text('ファイルに保存 (.txt)'),
+                ),
+              ],
+            ),
+            if (_lastGeneratedDiagSummary != null) ...[
+              const SizedBox(height: 10),
+              Text(
+                _lastGeneratedDiagSummary!,
+                style: TextStyle(
+                  fontFamily: 'Consolas',
+                  fontSize: 11.5,
+                  color: p.success,
+                ),
+              ),
+            ],
+          ],
+        ),
       ),
     );
   }
@@ -1329,6 +1606,56 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _ShortcutLegendChip extends StatelessWidget {
+  const _ShortcutLegendChip({
+    required this.keys,
+    required this.label,
+  });
+
+  final String keys;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+      decoration: BoxDecoration(
+        color: p.subtleBg.withValues(alpha: 0.65),
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: p.border),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            decoration: BoxDecoration(
+              color: p.cardBg,
+              borderRadius: BorderRadius.circular(4),
+              border: Border.all(color: p.border),
+            ),
+            child: Text(
+              keys,
+              style: TextStyle(
+                fontFamily: 'Consolas',
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                color: p.accent,
+              ),
+            ),
+          ),
+          const SizedBox(width: 7),
+          Text(
+            label,
+            style: TextStyle(fontSize: 12, color: p.textSecondary),
+          ),
+        ],
       ),
     );
   }

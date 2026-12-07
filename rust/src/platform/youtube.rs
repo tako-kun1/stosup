@@ -97,6 +97,7 @@ pub async fn resolve_youtube_live_target(input: &str) -> Result<ResolvedYouTubeL
         }),
         YouTubeInputTarget::ChannelLiveUrl(live_url) => {
             let client = reqwest::Client::builder()
+                .https_only(true)
                 .user_agent(USER_AGENT)
                 .timeout(Duration::from_secs(15))
                 .build()?;
@@ -163,6 +164,7 @@ pub async fn connect_youtube_innertube(
     on_status: impl Fn(ConnectionStatus, u32, Option<String>) + Send + Sync + 'static,
 ) -> Result<ProviderConnection> {
     let client = reqwest::Client::builder()
+        .https_only(true)
         .user_agent(USER_AGENT)
         .timeout(Duration::from_secs(20))
         .build()?;
@@ -292,6 +294,7 @@ pub async fn connect_youtube_data_api(
     on_status: impl Fn(ConnectionStatus, u32, Option<String>) + Send + Sync + 'static,
 ) -> Result<ProviderConnection> {
     let client = reqwest::Client::builder()
+        .https_only(true)
         .timeout(Duration::from_secs(20))
         .build()?;
 
@@ -452,6 +455,7 @@ pub async fn post_live_chat_message(
 ) -> Result<()> {
     let token = youtube_oauth::get_valid_access_token(db).await?;
     let client = reqwest::Client::builder()
+        .https_only(true)
         .timeout(Duration::from_secs(15))
         .build()?;
 
@@ -713,6 +717,23 @@ fn estimate_amount_micros(display: &str) -> u64 {
     }
 }
 
+fn sanitize_https_image_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 2048 || trimmed.chars().any(|c| c.is_control()) {
+        return String::new();
+    }
+    let normalized = if trimmed.starts_with("//") {
+        format!("https:{}", trimmed)
+    } else {
+        trimmed.to_string()
+    };
+    if normalized.starts_with("https://") {
+        normalized
+    } else {
+        String::new()
+    }
+}
+
 struct InnerTubeAuthorMeta {
     id: String,
     user_id: String,
@@ -738,8 +759,8 @@ fn extract_common_innertube_author(renderer: &Value) -> Option<InnerTubeAuthorMe
         .as_array()
         .and_then(|arr| arr.last())
         .and_then(|t| t["url"].as_str())
-        .unwrap_or("")
-        .to_string();
+        .map(sanitize_https_image_url)
+        .unwrap_or_default();
     let timestamp_ms = renderer["timestampUsec"]
         .as_str()
         .and_then(|s| s.parse::<i64>().ok())
@@ -971,8 +992,8 @@ fn parse_innertube_gift_renderer(renderer: &Value) -> Option<RawIncomingComment>
         .as_array()
         .and_then(|arr| arr.last())
         .and_then(|t| t["url"].as_str())
-        .unwrap_or("")
-        .to_string();
+        .map(sanitize_https_image_url)
+        .unwrap_or_default();
     let timestamp_ms = renderer["timestampUsec"]
         .as_str()
         .and_then(|s| s.parse::<i64>().ok())
@@ -1108,7 +1129,10 @@ fn parse_data_api_message(item: &Value) -> Option<RawIncomingComment> {
         .as_str()
         .unwrap_or("匿名ユーザー")
         .to_string();
-    let user_icon_url = author["profileImageUrl"].as_str().unwrap_or("").to_string();
+    let user_icon_url = author["profileImageUrl"]
+        .as_str()
+        .map(sanitize_https_image_url)
+        .unwrap_or_default();
 
     let timestamp_ms = snippet["publishedAt"]
         .as_str()

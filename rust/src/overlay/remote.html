@@ -759,29 +759,39 @@
       pin = val;
       sessionStorage.setItem('stosup_remote_pin', pin);
       document.getElementById('login-screen').style.display = 'none';
-      await refreshState();
-      connectWs();
+      const ok = await refreshState();
+      if (ok) connectWs();
     } else {
       document.getElementById('login-err').textContent = data.error || '認証に失敗しました';
     }
   }
 
   async function refreshState() {
-    const res = await fetch('/api/remote/state', {
-      headers: pin ? { 'X-Stosup-Pin': pin } : {}
-    });
+    let res;
+    try {
+      res = await fetch('/api/remote/state', {
+        headers: pin ? { 'X-Stosup-Pin': pin } : {}
+      });
+    } catch (_) {
+      showToast('サーバーへの接続に失敗しました', true);
+      return false;
+    }
     if (res.status === 401) {
+      pin = '';
+      try { sessionStorage.removeItem('stosup_remote_pin'); } catch (_) {}
+      if (ws) { try { ws.close(); } catch (_) {} ws = null; }
       showLogin('アクセス PIN を入力してください');
-      return;
+      return false;
     }
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
       showToast(err.error || '状態取得に失敗しました', true);
-      return;
+      return false;
     }
     appState = await res.json();
     updateHeader();
     render();
+    return true;
   }
 
   async function sendAction(payload, opts) {
@@ -990,6 +1000,16 @@
   }
 
   // ==================== 各タブ描画 ====================
+  function sanitizeRemoteEmojiUrl(raw) {
+    const u = String(raw || '').trim();
+    if (!u || u.length > 2048) return '';
+    if (u.startsWith('https://')) return u;
+    if (u.startsWith('data:image/svg+xml;utf8,<svg ') && !/<script|on[a-z]+\s*=|javascript:/i.test(u)) {
+      return u;
+    }
+    return '';
+  }
+
   function renderRunsHtml(text, runs) {
     if (!Array.isArray(runs) || !runs.some(r => r && r.kind === 'Emoji' && r.emoji_url)) {
       return esc(text || '');
@@ -997,10 +1017,10 @@
     return runs.map(r => {
       if (!r) return '';
       if (r.kind === 'Emoji' && r.emoji_url) {
-        const u = String(r.emoji_url);
-        if (u.startsWith('https://') || u.startsWith('http://') || u.startsWith('data:image/svg+xml')) {
+        const u = sanitizeRemoteEmojiUrl(r.emoji_url);
+        if (u) {
           const alt = esc(r.alt || r.text || '');
-          return `<img src="${esc(u)}" alt="${alt}" title="${alt}" style="height:1.3em;width:auto;vertical-align:-0.2em;margin:0 2px;display:inline-block" />`;
+          return `<img src="${esc(u)}" alt="${alt}" title="${alt}" referrerpolicy="no-referrer" style="height:1.3em;width:auto;vertical-align:-0.2em;margin:0 2px;display:inline-block" />`;
         }
       }
       return esc(r.text || '');
@@ -1737,7 +1757,9 @@
       setSyncBadge(false);
       setTimeout(() => {
         if (document.getElementById('login-screen').style.display !== 'flex') {
-          refreshState().then(() => connectWs());
+          refreshState().then((ok) => {
+            if (ok) connectWs();
+          });
         }
       }, 2500);
     };
@@ -1750,8 +1772,8 @@
       showLogin('');
       return;
     }
-    await refreshState();
-    if (appState) connectWs();
+    const ok = await refreshState();
+    if (ok) connectWs();
   }
   boot();
 </script>

@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -106,6 +109,16 @@ class _OverlayScreenState extends State<OverlayScreen>
   late OverlayConfig _lastSyncedOverlayConfig;
   OverlayConfig? _lastSubmittedOverlayConfig;
   int _inFlightSaveCount = 0;
+
+  // Undo / Redo 履歴（最大 40 ステップ）＆ ライブ自動反映デバウンス ＆ 接続数ポーリング
+  static const int _maxHistory = 40;
+  final List<OverlayConfig> _undoStack = [];
+  final List<OverlayConfig> _redoStack = [];
+  bool _suppressTextListeners = false;
+  Timer? _liveSyncTimer;
+  Timer? _clientStatsTimer;
+  OverlayConfig? _pendingTextUndoBase;
+  Timer? _textUndoCommitTimer;
 
   static const List<String> _allOverlayKeys = [
     'comments',
@@ -253,7 +266,79 @@ class _OverlayScreenState extends State<OverlayScreen>
     _queueFont = cfg.queueFontFamily;
     _mediaFont = cfg.mediaFontFamily;
     _visualStyles = Map<String, OverlayVisualStyle>.from(cfg.visualStyles);
+    _attachTextListeners();
     widget.controller.addListener(_onControllerChanged);
+    widget.controller.registerScreenShortcuts(
+      10,
+      onSave: _save,
+      onUndo: _undo,
+      onRedo: _redo,
+    );
+    if (widget.controller.isInitialized) {
+      unawaited(widget.controller.refreshOverlayClientStats());
+      _clientStatsTimer = Timer.periodic(
+        const Duration(seconds: 3),
+        (_) {
+          if (mounted) {
+            unawaited(widget.controller.refreshOverlayClientStats());
+          }
+        },
+      );
+    }
+  }
+
+  List<TextEditingController> get _cssControllers => [
+        _commentsCssCtrl,
+        _lotteryCssCtrl,
+        _counterCssCtrl,
+        _firstTimeCssCtrl,
+        _superchatCssCtrl,
+        _pollCssCtrl,
+        _pickupCssCtrl,
+        _queueCssCtrl,
+        _mediaCssCtrl,
+      ];
+
+  void _attachTextListeners() {
+    _portCtrl.addListener(_onPortTextChanged);
+    for (final c in _cssControllers) {
+      c.addListener(_onCssTextChanged);
+    }
+  }
+
+  void _detachTextListeners() {
+    _portCtrl.removeListener(_onPortTextChanged);
+    for (final c in _cssControllers) {
+      c.removeListener(_onCssTextChanged);
+    }
+  }
+
+  void _onPortTextChanged() {
+    if (_suppressTextListeners || !mounted) return;
+    setState(() {});
+    _syncUnsavedIndicator();
+  }
+
+  void _onCssTextChanged() {
+    if (_suppressTextListeners || !mounted) return;
+    // 文字入力中の連続編集をまとめて 1 件の Undo 履歴として扱う
+    _pendingTextUndoBase ??= _lastHistoryBaseline();
+    _textUndoCommitTimer?.cancel();
+    _textUndoCommitTimer = Timer(const Duration(milliseconds: 650), () {
+      final base = _pendingTextUndoBase;
+      _pendingTextUndoBase = null;
+      if (base != null && !_overlayConfigEquals(base, _buildDraftConfig())) {
+        _pushUndoEntry(base);
+      }
+    });
+    setState(() {});
+    _syncUnsavedIndicator();
+    _scheduleLiveSyncIfEnabled();
+  }
+
+  OverlayConfig _lastHistoryBaseline() {
+    if (_undoStack.isNotEmpty) return _undoStack.last;
+    return _lastSyncedOverlayConfig;
   }
 
   @override
@@ -261,7 +346,14 @@ class _OverlayScreenState extends State<OverlayScreen>
     super.didUpdateWidget(oldWidget);
     if (oldWidget.controller != widget.controller) {
       oldWidget.controller.removeListener(_onControllerChanged);
+      oldWidget.controller.unregisterScreenShortcuts(10);
       widget.controller.addListener(_onControllerChanged);
+      widget.controller.registerScreenShortcuts(
+        10,
+        onSave: _save,
+        onUndo: _undo,
+        onRedo: _redo,
+      );
       _onControllerChanged();
     }
   }
@@ -334,53 +426,220 @@ class _OverlayScreenState extends State<OverlayScreen>
     }
   }
 
+  void _applyDraftConfig(OverlayConfig latestCfg) {
+    _suppressTextListeners = true;
+    try {
+      _setTextIfDifferent(_portCtrl, latestCfg.port.toString());
+      _fontSize = latestCfg.commentFontSize;
+      _maxItems = latestCfg.commentMaxItems;
+      _showIcons = latestCfg.showIcons;
+      _showTimestamps = latestCfg.showTimestamps;
+      _defaultBg = latestCfg.defaultBubbleBg;
+      _defaultText = latestCfg.defaultTextColor;
+      _mediaBgColor = latestCfg.mediaBgColor;
+      _commentsBgColor = latestCfg.commentsBgColor;
+      _lotteryBgColor = latestCfg.lotteryBgColor;
+      _counterBgColor = latestCfg.counterBgColor;
+      _firstTimeBgColor = latestCfg.firstTimeBgColor;
+      _superchatBgColor = latestCfg.superchatBgColor;
+      _pollBgColor = latestCfg.pollBgColor;
+      _pickupBgColor = latestCfg.pickupBgColor;
+      _queueBgColor = latestCfg.queueBgColor;
+      _commentsTheme = _normalizeThemeId(latestCfg.commentsTheme);
+      _lotteryTheme = _normalizeThemeId(latestCfg.lotteryTheme);
+      _counterTheme = _normalizeThemeId(latestCfg.counterTheme);
+      _firstTimeTheme = _normalizeThemeId(latestCfg.firstTimeTheme);
+      _superchatTheme = _normalizeThemeId(latestCfg.superchatTheme);
+      _pollTheme = _normalizeThemeId(latestCfg.pollTheme);
+      _pickupTheme = _normalizeThemeId(latestCfg.pickupTheme);
+      _queueTheme = _normalizeThemeId(latestCfg.queueTheme);
+      _mediaTheme = _normalizeThemeId(latestCfg.mediaTheme);
+      _commentsFont = latestCfg.commentsFontFamily;
+      _lotteryFont = latestCfg.lotteryFontFamily;
+      _counterFont = latestCfg.counterFontFamily;
+      _firstTimeFont = latestCfg.firstTimeFontFamily;
+      _superchatFont = latestCfg.superchatFontFamily;
+      _pollFont = latestCfg.pollFontFamily;
+      _pickupFont = latestCfg.pickupFontFamily;
+      _queueFont = latestCfg.queueFontFamily;
+      _mediaFont = latestCfg.mediaFontFamily;
+      _setTextIfDifferent(_commentsCssCtrl, latestCfg.commentsCustomCss);
+      _setTextIfDifferent(_lotteryCssCtrl, latestCfg.lotteryCustomCss);
+      _setTextIfDifferent(_counterCssCtrl, latestCfg.counterCustomCss);
+      _setTextIfDifferent(_firstTimeCssCtrl, latestCfg.firstTimeCustomCss);
+      _setTextIfDifferent(_superchatCssCtrl, latestCfg.superchatCustomCss);
+      _setTextIfDifferent(_pollCssCtrl, latestCfg.pollCustomCss);
+      _setTextIfDifferent(_pickupCssCtrl, latestCfg.pickupCustomCss);
+      _setTextIfDifferent(_queueCssCtrl, latestCfg.queueCustomCss);
+      _setTextIfDifferent(_mediaCssCtrl, latestCfg.mediaCustomCss);
+      _visualStyles =
+          Map<String, OverlayVisualStyle>.from(latestCfg.visualStyles);
+    } finally {
+      _suppressTextListeners = false;
+    }
+  }
+
   void _syncFromConfig(OverlayConfig latestCfg) {
     _lastSyncedOverlayConfig = latestCfg;
-    _setTextIfDifferent(_portCtrl, latestCfg.port.toString());
-    _fontSize = latestCfg.commentFontSize;
-    _maxItems = latestCfg.commentMaxItems;
-    _showIcons = latestCfg.showIcons;
-    _showTimestamps = latestCfg.showTimestamps;
-    _defaultBg = latestCfg.defaultBubbleBg;
-    _defaultText = latestCfg.defaultTextColor;
-    _mediaBgColor = latestCfg.mediaBgColor;
-    _commentsBgColor = latestCfg.commentsBgColor;
-    _lotteryBgColor = latestCfg.lotteryBgColor;
-    _counterBgColor = latestCfg.counterBgColor;
-    _firstTimeBgColor = latestCfg.firstTimeBgColor;
-    _superchatBgColor = latestCfg.superchatBgColor;
-    _pollBgColor = latestCfg.pollBgColor;
-    _pickupBgColor = latestCfg.pickupBgColor;
-    _queueBgColor = latestCfg.queueBgColor;
-    _commentsTheme = _normalizeThemeId(latestCfg.commentsTheme);
-    _lotteryTheme = _normalizeThemeId(latestCfg.lotteryTheme);
-    _counterTheme = _normalizeThemeId(latestCfg.counterTheme);
-    _firstTimeTheme = _normalizeThemeId(latestCfg.firstTimeTheme);
-    _superchatTheme = _normalizeThemeId(latestCfg.superchatTheme);
-    _pollTheme = _normalizeThemeId(latestCfg.pollTheme);
-    _pickupTheme = _normalizeThemeId(latestCfg.pickupTheme);
-    _queueTheme = _normalizeThemeId(latestCfg.queueTheme);
-    _mediaTheme = _normalizeThemeId(latestCfg.mediaTheme);
-    _commentsFont = latestCfg.commentsFontFamily;
-    _lotteryFont = latestCfg.lotteryFontFamily;
-    _counterFont = latestCfg.counterFontFamily;
-    _firstTimeFont = latestCfg.firstTimeFontFamily;
-    _superchatFont = latestCfg.superchatFontFamily;
-    _pollFont = latestCfg.pollFontFamily;
-    _pickupFont = latestCfg.pickupFontFamily;
-    _queueFont = latestCfg.queueFontFamily;
-    _mediaFont = latestCfg.mediaFontFamily;
-    _setTextIfDifferent(_commentsCssCtrl, latestCfg.commentsCustomCss);
-    _setTextIfDifferent(_lotteryCssCtrl, latestCfg.lotteryCustomCss);
-    _setTextIfDifferent(_counterCssCtrl, latestCfg.counterCustomCss);
-    _setTextIfDifferent(_firstTimeCssCtrl, latestCfg.firstTimeCustomCss);
-    _setTextIfDifferent(_superchatCssCtrl, latestCfg.superchatCustomCss);
-    _setTextIfDifferent(_pollCssCtrl, latestCfg.pollCustomCss);
-    _setTextIfDifferent(_pickupCssCtrl, latestCfg.pickupCustomCss);
-    _setTextIfDifferent(_queueCssCtrl, latestCfg.queueCustomCss);
-    _setTextIfDifferent(_mediaCssCtrl, latestCfg.mediaCustomCss);
-    _visualStyles =
-        Map<String, OverlayVisualStyle>.from(latestCfg.visualStyles);
+    _applyDraftConfig(latestCfg);
+    _syncUnsavedIndicator();
+  }
+
+  OverlayConfig _buildDraftConfig() {
+    final port = int.tryParse(_portCtrl.text.trim()) ??
+        widget.controller.overlayConfig.port;
+    return OverlayConfig(
+      port: port.clamp(1024, 65535),
+      commentFontSize: _fontSize,
+      commentMaxItems: _maxItems,
+      showIcons: _showIcons,
+      showTimestamps: _showTimestamps,
+      defaultBubbleBg: _defaultBg,
+      defaultTextColor: _defaultText,
+      commentsTheme: _commentsTheme,
+      lotteryTheme: _lotteryTheme,
+      counterTheme: _counterTheme,
+      firstTimeTheme: _firstTimeTheme,
+      superchatTheme: _superchatTheme,
+      pollTheme: _pollTheme,
+      pickupTheme: _pickupTheme,
+      queueTheme: _queueTheme,
+      mediaTheme: _mediaTheme,
+      commentsBgColor: _commentsBgColor,
+      lotteryBgColor: _lotteryBgColor,
+      counterBgColor: _counterBgColor,
+      firstTimeBgColor: _firstTimeBgColor,
+      superchatBgColor: _superchatBgColor,
+      pollBgColor: _pollBgColor,
+      pickupBgColor: _pickupBgColor,
+      queueBgColor: _queueBgColor,
+      mediaBgColor: _mediaBgColor,
+      commentsFontFamily: _commentsFont,
+      lotteryFontFamily: _lotteryFont,
+      counterFontFamily: _counterFont,
+      firstTimeFontFamily: _firstTimeFont,
+      superchatFontFamily: _superchatFont,
+      pollFontFamily: _pollFont,
+      pickupFontFamily: _pickupFont,
+      queueFontFamily: _queueFont,
+      mediaFontFamily: _mediaFont,
+      commentsCustomCss: _commentsCssCtrl.text,
+      lotteryCustomCss: _lotteryCssCtrl.text,
+      counterCustomCss: _counterCssCtrl.text,
+      firstTimeCustomCss: _firstTimeCssCtrl.text,
+      superchatCustomCss: _superchatCssCtrl.text,
+      pollCustomCss: _pollCssCtrl.text,
+      pickupCustomCss: _pickupCssCtrl.text,
+      queueCustomCss: _queueCssCtrl.text,
+      mediaCustomCss: _mediaCssCtrl.text,
+      visualStyles: Map<String, OverlayVisualStyle>.from(_visualStyles),
+    );
+  }
+
+  bool get _hasUnsavedChanges =>
+      !_overlayConfigEquals(_buildDraftConfig(), _lastSyncedOverlayConfig);
+
+  void _syncUnsavedIndicator() {
+    final dirty = _hasUnsavedChanges;
+    if (widget.controller.overlayHasUnsavedChanges != dirty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          widget.controller.setOverlayHasUnsavedChanges(_hasUnsavedChanges);
+        }
+      });
+    }
+  }
+
+  void _pushUndoEntry(OverlayConfig snapshot) {
+    if (_undoStack.isNotEmpty &&
+        _overlayConfigEquals(_undoStack.last, snapshot)) {
+      return;
+    }
+    _undoStack.add(snapshot);
+    if (_undoStack.length > _maxHistory) {
+      _undoStack.removeAt(0);
+    }
+    _redoStack.clear();
+  }
+
+  void _applyEdit(
+    VoidCallback mutate, {
+    bool triggerLiveSync = true,
+  }) {
+    final before = _buildDraftConfig();
+    setState(mutate);
+    final after = _buildDraftConfig();
+    if (!_overlayConfigEquals(before, after)) {
+      _pushUndoEntry(before);
+      _syncUnsavedIndicator();
+      if (triggerLiveSync) {
+        _scheduleLiveSyncIfEnabled();
+      }
+    }
+  }
+
+  void _undo() {
+    if (_undoStack.isEmpty || !mounted) return;
+    _textUndoCommitTimer?.cancel();
+    _pendingTextUndoBase = null;
+    final current = _buildDraftConfig();
+    final previous = _undoStack.removeLast();
+    _redoStack.add(current);
+    if (_redoStack.length > _maxHistory) {
+      _redoStack.removeAt(0);
+    }
+    setState(() {
+      _applyDraftConfig(previous);
+    });
+    _syncUnsavedIndicator();
+    _scheduleLiveSyncIfEnabled();
+  }
+
+  void _redo() {
+    if (_redoStack.isEmpty || !mounted) return;
+    _textUndoCommitTimer?.cancel();
+    _pendingTextUndoBase = null;
+    final current = _buildDraftConfig();
+    final next = _redoStack.removeLast();
+    _undoStack.add(current);
+    if (_undoStack.length > _maxHistory) {
+      _undoStack.removeAt(0);
+    }
+    setState(() {
+      _applyDraftConfig(next);
+    });
+    _syncUnsavedIndicator();
+    _scheduleLiveSyncIfEnabled();
+  }
+
+  void _discardUnsavedChanges() {
+    if (!_hasUnsavedChanges || !mounted) return;
+    final before = _buildDraftConfig();
+    _pushUndoEntry(before);
+    setState(() {
+      _applyDraftConfig(_lastSyncedOverlayConfig);
+    });
+    _syncUnsavedIndicator();
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        const SnackBar(
+          content: Text('未保存の変更を破棄しました（「元に戻す」で再び復元できます）'),
+        ),
+      );
+  }
+
+  void _scheduleLiveSyncIfEnabled() {
+    if (!widget.controller.uiPreferences.overlayLiveSync) return;
+    final draft = _buildDraftConfig();
+    // ポート変更を伴う編集はサーバー再バインドが必要なため自動保存せず手動保存確認へ委ねる
+    if (draft.port != _lastSyncedOverlayConfig.port) return;
+    _liveSyncTimer?.cancel();
+    _liveSyncTimer = Timer(const Duration(milliseconds: 300), () {
+      if (mounted && _hasUnsavedChanges) {
+        unawaited(_save(silent: true, skipPortConfirm: true));
+      }
+    });
   }
 
   void _onControllerChanged() {
@@ -434,6 +693,11 @@ class _OverlayScreenState extends State<OverlayScreen>
 
   @override
   void dispose() {
+    _liveSyncTimer?.cancel();
+    _clientStatsTimer?.cancel();
+    _textUndoCommitTimer?.cancel();
+    _detachTextListeners();
+    widget.controller.unregisterScreenShortcuts(10);
     widget.controller.removeListener(_onControllerChanged);
     _tabCtrl.removeListener(_onTabChanged);
     _tabCtrl.dispose();
@@ -460,78 +724,78 @@ class _OverlayScreenState extends State<OverlayScreen>
       );
   }
 
-  Future<void> _save() async {
-    final port = int.tryParse(_portCtrl.text.trim()) ??
-        widget.controller.overlayConfig.port;
-    final target = OverlayConfig(
-      port: port.clamp(1024, 65535),
-      commentFontSize: _fontSize,
-      commentMaxItems: _maxItems,
-      showIcons: _showIcons,
-      showTimestamps: _showTimestamps,
-      defaultBubbleBg: _defaultBg,
-      defaultTextColor: _defaultText,
-      commentsTheme: _commentsTheme,
-      lotteryTheme: _lotteryTheme,
-      counterTheme: _counterTheme,
-      firstTimeTheme: _firstTimeTheme,
-      superchatTheme: _superchatTheme,
-      pollTheme: _pollTheme,
-      pickupTheme: _pickupTheme,
-      queueTheme: _queueTheme,
-      mediaTheme: _mediaTheme,
-      commentsBgColor: _commentsBgColor,
-      lotteryBgColor: _lotteryBgColor,
-      counterBgColor: _counterBgColor,
-      firstTimeBgColor: _firstTimeBgColor,
-      superchatBgColor: _superchatBgColor,
-      pollBgColor: _pollBgColor,
-      pickupBgColor: _pickupBgColor,
-      queueBgColor: _queueBgColor,
-      mediaBgColor: _mediaBgColor,
-      commentsFontFamily: _commentsFont,
-      lotteryFontFamily: _lotteryFont,
-      counterFontFamily: _counterFont,
-      firstTimeFontFamily: _firstTimeFont,
-      superchatFontFamily: _superchatFont,
-      pollFontFamily: _pollFont,
-      pickupFontFamily: _pickupFont,
-      queueFontFamily: _queueFont,
-      mediaFontFamily: _mediaFont,
-      commentsCustomCss: _commentsCssCtrl.text,
-      lotteryCustomCss: _lotteryCssCtrl.text,
-      counterCustomCss: _counterCssCtrl.text,
-      firstTimeCustomCss: _firstTimeCssCtrl.text,
-      superchatCustomCss: _superchatCssCtrl.text,
-      pollCustomCss: _pollCssCtrl.text,
-      pickupCustomCss: _pickupCssCtrl.text,
-      queueCustomCss: _queueCssCtrl.text,
-      mediaCustomCss: _mediaCssCtrl.text,
-      visualStyles: Map<String, OverlayVisualStyle>.from(_visualStyles),
-    );
+  Future<void> _save({
+    bool silent = false,
+    bool skipPortConfirm = false,
+  }) async {
+    _liveSyncTimer?.cancel();
+    final target = _buildDraftConfig();
+    final currentServerPort = widget.controller.overlayConfig.port;
+
+    if (!skipPortConfirm && target.port != currentServerPort) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Row(
+            children: [
+              Icon(Icons.warning_amber_outlined, size: 22),
+              SizedBox(width: 8),
+              Text('オーバーレイのポート番号を変更しますか？'),
+            ],
+          ),
+          content: SizedBox(
+            width: 440,
+            child: Text(
+              'ポート番号を $currentServerPort から ${target.port} に変更してローカルサーバーを再起動します。\n\n'
+              'OBS Studio に登録済みのブラウザソース URL（http://127.0.0.1:$currentServerPort/...）は自動で切り替わらないため、変更後に新しいポートの URL へ更新してください。',
+              style: const TextStyle(fontSize: 13, height: 1.5),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('キャンセル'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('変更して保存'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+    }
+
     _lastSubmittedOverlayConfig = target;
     _inFlightSaveCount++;
     try {
-      await widget.controller.saveOverlayConfig(target);
+      if (silent) {
+        await widget.controller.saveOverlayConfigSilent(target);
+      } else {
+        await widget.controller.saveOverlayConfig(target);
+      }
     } finally {
       _inFlightSaveCount = (_inFlightSaveCount - 1).clamp(0, 1000000);
     }
     if (!mounted || _inFlightSaveCount > 0) return;
     final serverCfg = widget.controller.overlayConfig;
-    _lastSyncedOverlayConfig = serverCfg;
-    if (_lastSubmittedOverlayConfig != null &&
-        serverCfg.port != _lastSubmittedOverlayConfig!.port) {
-      setState(() {
+    setState(() {
+      _lastSyncedOverlayConfig = serverCfg;
+      if (_lastSubmittedOverlayConfig != null &&
+          serverCfg.port != _lastSubmittedOverlayConfig!.port) {
+        _suppressTextListeners = true;
         _setTextIfDifferent(_portCtrl, serverCfg.port.toString());
-      });
-    }
+        _suppressTextListeners = false;
+      }
+    });
+    _syncUnsavedIndicator();
   }
 
   OverlayVisualStyle _styleFor(String key) =>
       _visualStyles[key] ?? defaultVisualStyle();
 
   void _copyStyleToAll(OverlayVisualStyle source) {
-    setState(() {
+    _applyEdit(() {
       for (final k in _allOverlayKeys) {
         _visualStyles[k] = source;
       }
@@ -545,16 +809,269 @@ class _OverlayScreenState extends State<OverlayScreen>
       );
   }
 
+  static Map<String, dynamic> _visualStyleToJson(OverlayVisualStyle s) => {
+        'enabled': s.enabled,
+        'font_size': s.fontSize,
+        'font_weight': s.fontWeight,
+        'letter_spacing_tenths': s.letterSpacingTenths,
+        'line_height_percent': s.lineHeightPercent,
+        'text_color': s.textColor,
+        'use_text_gradient': s.useTextGradient,
+        'text_gradient_start': s.textGradientStart,
+        'text_gradient_end': s.textGradientEnd,
+        'text_gradient_angle': s.textGradientAngle,
+        'author_color': s.authorColor,
+        'accent_color': s.accentColor,
+        'stroke_width': s.strokeWidth,
+        'stroke_color': s.strokeColor,
+        'outer_stroke_width': s.outerStrokeWidth,
+        'outer_stroke_color': s.outerStrokeColor,
+        'text_shadow_enabled': s.textShadowEnabled,
+        'text_shadow_color': s.textShadowColor,
+        'text_shadow_blur': s.textShadowBlur,
+        'text_shadow_offset_x': s.textShadowOffsetX,
+        'text_shadow_offset_y': s.textShadowOffsetY,
+        'text_glow_enabled': s.textGlowEnabled,
+        'text_glow_color': s.textGlowColor,
+        'text_glow_radius': s.textGlowRadius,
+        'text_glow_intensity': s.textGlowIntensity,
+        'text_glow_spread': s.textGlowSpread,
+        'card_bg_color': s.cardBgColor,
+        'card_bg_opacity': s.cardBgOpacity,
+        'border_radius': s.borderRadius,
+        'border_width': s.borderWidth,
+        'border_color': s.borderColor,
+        'card_shadow': s.cardShadow,
+        'padding_scale': s.paddingScale,
+        'entrance_animation': s.entranceAnimation,
+      };
+
+  static OverlayVisualStyle _visualStyleFromJson(Map<String, dynamic> m) {
+    final d = defaultVisualStyle();
+    int asInt(String k, int fallback, int min, int max) {
+      final v = m[k];
+      if (v is num) return v.round().clamp(min, max);
+      return fallback;
+    }
+
+    bool asBool(String k, bool fallback) => m[k] is bool ? m[k] as bool : fallback;
+    String asStr(String k, String fallback) =>
+        m[k] is String ? (m[k] as String) : fallback;
+
+    return OverlayVisualStyle(
+      enabled: asBool('enabled', d.enabled),
+      fontSize: asInt('font_size', d.fontSize, 0, 72),
+      fontWeight: asInt('font_weight', d.fontWeight, 0, 900),
+      letterSpacingTenths:
+          asInt('letter_spacing_tenths', d.letterSpacingTenths, -40, 120),
+      lineHeightPercent:
+          asInt('line_height_percent', d.lineHeightPercent, 0, 260),
+      textColor: asStr('text_color', d.textColor),
+      useTextGradient: asBool('use_text_gradient', d.useTextGradient),
+      textGradientStart: asStr('text_gradient_start', d.textGradientStart),
+      textGradientEnd: asStr('text_gradient_end', d.textGradientEnd),
+      textGradientAngle:
+          asInt('text_gradient_angle', d.textGradientAngle, 0, 360),
+      authorColor: asStr('author_color', d.authorColor),
+      accentColor: asStr('accent_color', d.accentColor),
+      strokeWidth: asInt('stroke_width', d.strokeWidth, 0, 16),
+      strokeColor: asStr('stroke_color', d.strokeColor),
+      outerStrokeWidth: asInt('outer_stroke_width', d.outerStrokeWidth, 0, 16),
+      outerStrokeColor: asStr('outer_stroke_color', d.outerStrokeColor),
+      textShadowEnabled: asBool('text_shadow_enabled', d.textShadowEnabled),
+      textShadowColor: asStr('text_shadow_color', d.textShadowColor),
+      textShadowBlur: asInt('text_shadow_blur', d.textShadowBlur, 0, 48),
+      textShadowOffsetX:
+          asInt('text_shadow_offset_x', d.textShadowOffsetX, -24, 24),
+      textShadowOffsetY:
+          asInt('text_shadow_offset_y', d.textShadowOffsetY, -24, 24),
+      textGlowEnabled: asBool('text_glow_enabled', d.textGlowEnabled),
+      textGlowColor: asStr('text_glow_color', d.textGlowColor),
+      textGlowRadius: asInt('text_glow_radius', d.textGlowRadius, 0, 64),
+      textGlowIntensity:
+          asInt('text_glow_intensity', d.textGlowIntensity, 0, 200),
+      textGlowSpread: asInt('text_glow_spread', d.textGlowSpread, 0, 16),
+      cardBgColor: asStr('card_bg_color', d.cardBgColor),
+      cardBgOpacity: asInt('card_bg_opacity', d.cardBgOpacity, 0, 100),
+      borderRadius: asInt('border_radius', d.borderRadius, -1, 64),
+      borderWidth: asInt('border_width', d.borderWidth, -1, 16),
+      borderColor: asStr('border_color', d.borderColor),
+      cardShadow: asStr('card_shadow', d.cardShadow),
+      paddingScale: asStr('padding_scale', d.paddingScale),
+      entranceAnimation: asStr('entrance_animation', d.entranceAnimation),
+    );
+  }
+
+  Future<void> _exportTabStyleJson({
+    required String overlayKey,
+    required String themeId,
+    required String bgColor,
+    required String fontFamily,
+    required String customCss,
+  }) async {
+    final payload = {
+      'format': 'stosup-overlay-style-v1',
+      'overlay_key': overlayKey,
+      'theme': themeId,
+      'bg_color': bgColor,
+      'font_family': fontFamily,
+      'custom_css': customCss,
+      'visual_style': _visualStyleToJson(_styleFor(overlayKey)),
+    };
+    final pretty = const JsonEncoder.withIndent('  ').convert(payload);
+    await widget.controller.exportOverlayStyleJson(
+      defaultName: 'stosup-style-$overlayKey.json',
+      jsonContent: pretty,
+    );
+  }
+
+  void _setTabFields(
+    String overlayKey, {
+    String? theme,
+    String? bgColor,
+    String? fontFamily,
+  }) {
+    switch (overlayKey) {
+      case 'comments':
+        if (theme != null) _commentsTheme = theme;
+        if (bgColor != null) _commentsBgColor = bgColor;
+        if (fontFamily != null) _commentsFont = fontFamily;
+      case 'superchat':
+        if (theme != null) _superchatTheme = theme;
+        if (bgColor != null) _superchatBgColor = bgColor;
+        if (fontFamily != null) _superchatFont = fontFamily;
+      case 'pickup':
+        if (theme != null) _pickupTheme = theme;
+        if (bgColor != null) _pickupBgColor = bgColor;
+        if (fontFamily != null) _pickupFont = fontFamily;
+      case 'poll':
+        if (theme != null) _pollTheme = theme;
+        if (bgColor != null) _pollBgColor = bgColor;
+        if (fontFamily != null) _pollFont = fontFamily;
+      case 'queue':
+        if (theme != null) _queueTheme = theme;
+        if (bgColor != null) _queueBgColor = bgColor;
+        if (fontFamily != null) _queueFont = fontFamily;
+      case 'media':
+        if (theme != null) _mediaTheme = theme;
+        if (bgColor != null) _mediaBgColor = bgColor;
+        if (fontFamily != null) _mediaFont = fontFamily;
+      case 'lottery':
+        if (theme != null) _lotteryTheme = theme;
+        if (bgColor != null) _lotteryBgColor = bgColor;
+        if (fontFamily != null) _lotteryFont = fontFamily;
+      case 'counter':
+        if (theme != null) _counterTheme = theme;
+        if (bgColor != null) _counterBgColor = bgColor;
+        if (fontFamily != null) _counterFont = fontFamily;
+      case 'first_time':
+        if (theme != null) _firstTimeTheme = theme;
+        if (bgColor != null) _firstTimeBgColor = bgColor;
+        if (fontFamily != null) _firstTimeFont = fontFamily;
+    }
+  }
+
+  Future<void> _importTabStyleJson({
+    required String overlayKey,
+    required TextEditingController cssController,
+  }) async {
+    final raw = await widget.controller.importOverlayStyleJson();
+    if (raw == null || !mounted) return;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map<String, dynamic>) {
+        throw const FormatException('JSON ルートがオブジェクトではありません');
+      }
+      final format = decoded['format'];
+      if (format != null && format != 'stosup-overlay-style-v1') {
+        throw FormatException('未対応のスタイル形式です: $format');
+      }
+      final theme = decoded['theme'];
+      final bg = decoded['bg_color'];
+      final font = decoded['font_family'];
+      final css = decoded['custom_css'];
+      final vsRaw = decoded['visual_style'];
+
+      String? sanitizedBg;
+      if (bg is String && bg.trim().isNotEmpty) {
+        final b = bg.trim();
+        if (b.toLowerCase() == 'transparent' ||
+            RegExp(r'^#?[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$').hasMatch(b)) {
+          sanitizedBg = b.toLowerCase() == 'transparent'
+              ? 'transparent'
+              : (b.startsWith('#') ? b : '#$b');
+        }
+      }
+
+      String? sanitizedFont;
+      if (font is String) {
+        final f = font
+            .trim()
+            .replaceAll(RegExp(r'[\x00-\x1F\x7F"\\;{}<>]'), '');
+        sanitizedFont = f.length > 120 ? f.substring(0, 120) : f;
+      }
+
+      String? sanitizedCss;
+      if (css is String) {
+        if (css.length > 65536) {
+          throw const FormatException('custom_css が上限サイズ（64 KB）を超えています');
+        }
+        sanitizedCss = css;
+      }
+
+      _applyEdit(() {
+        _setTabFields(
+          overlayKey,
+          theme: (theme is String && theme.trim().isNotEmpty)
+              ? _normalizeThemeId(theme)
+              : null,
+          bgColor: sanitizedBg,
+          fontFamily: sanitizedFont,
+        );
+        if (sanitizedCss != null) {
+          _suppressTextListeners = true;
+          cssController.text = sanitizedCss;
+          _suppressTextListeners = false;
+        }
+        if (vsRaw is Map<String, dynamic>) {
+          _visualStyles[overlayKey] = _visualStyleFromJson(vsRaw);
+        }
+      });
+
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            const SnackBar(
+              content: Text('スタイル JSON を読み込みました（「保存して即時反映」で OBS に適用されます）'),
+            ),
+          );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(
+            SnackBar(content: Text('スタイル JSON の読み込みに失敗しました: $e')),
+          );
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    final obsEnabled = widget.controller.featureFlags.obsOverlayEnabled;
+    final ctrl = widget.controller;
+    final obsEnabled = ctrl.featureFlags.obsOverlayEnabled;
+    final stats = ctrl.overlayClientStats;
+    final hasUnsaved = _hasUnsavedChanges;
+    final liveSync = ctrl.uiPreferences.overlayLiveSync;
 
     return Column(
       children: [
         Container(
           color: p.sidebarBg,
-          padding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
+          padding: const EdgeInsets.fromLTRB(20, 14, 20, 0),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -563,27 +1080,206 @@ class _OverlayScreenState extends State<OverlayScreen>
                   const Expanded(
                     child: Text(
                       'オーバーレイスタジオ（OBS ＆ デザインカスタマイズ）',
+                      overflow: TextOverflow.ellipsis,
                       style:
-                          TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+                          TextStyle(fontSize: 19, fontWeight: FontWeight.bold),
                     ),
                   ),
+                  if (hasUnsaved) ...[
+                    Container(
+                      key: const Key('overlay_unsaved_badge'),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: p.warning.withValues(alpha: 0.16),
+                        borderRadius: BorderRadius.circular(5),
+                        border:
+                            Border.all(color: p.warning.withValues(alpha: 0.5)),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.edit_note, size: 15, color: p.warning),
+                          const SizedBox(width: 4),
+                          Text(
+                            '未保存の変更あり',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                              color: p.warning,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                  ],
+                  // OBS / プレビューリアルタイム接続数インジケータ
+                  Tooltip(
+                    message: stats.serverRunning
+                        ? 'ローカルサーバー稼働中 (:${stats.port}) — クリックで接続数を今すぐ更新'
+                        : 'OBS サーバーは現在停止中です',
+                    child: InkWell(
+                      onTap: ctrl.refreshOverlayClientStats,
+                      borderRadius: BorderRadius.circular(5),
+                      child: Container(
+                        key: const Key('overlay_client_stats_badge'),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 8, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: (stats.serverRunning &&
+                                      (stats.productionClients > 0 ||
+                                          stats.previewClients > 0)
+                                  ? p.success
+                                  : p.textMuted)
+                              .withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(5),
+                          border: Border.all(
+                            color: (stats.serverRunning &&
+                                        stats.productionClients > 0
+                                    ? p.success
+                                    : p.border)
+                                .withValues(alpha: 0.7),
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              stats.serverRunning
+                                  ? Icons.sensors
+                                  : Icons.sensors_off,
+                              size: 14,
+                              color: stats.serverRunning &&
+                                      stats.productionClients > 0
+                                  ? p.success
+                                  : p.textSecondary,
+                            ),
+                            const SizedBox(width: 5),
+                            Text(
+                              stats.serverRunning
+                                  ? 'OBS ${stats.productionClients}画面 / プレビュー ${stats.previewClients}画面'
+                                  : 'OBS 停止中',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                                color: stats.serverRunning &&
+                                        stats.productionClients > 0
+                                    ? p.success
+                                    : p.textSecondary,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
                   FeatureToggleSwitch(
                     label: 'オーバーレイスタジオ',
                     enabled: obsEnabled,
-                    onChanged: (v) => widget.controller.setFeatureEnabled(
+                    onChanged: (v) => ctrl.setFeatureEnabled(
                       obsOverlay: v,
                       featureLabel: 'オーバーレイスタジオ（OBS サーバー）',
                     ),
                   ),
-                  const SizedBox(width: 10),
+                ],
+              ),
+              const SizedBox(height: 8),
+              // 編集ツールバー（Undo / Redo / 破棄 / ライブ自動反映 / 保存）
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  OutlinedButton.icon(
+                    key: const Key('overlay_undo_btn'),
+                    style: OutlinedButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    onPressed: _undoStack.isEmpty ? null : _undo,
+                    icon: const Icon(Icons.undo, size: 15),
+                    label: const Text('元に戻す'),
+                  ),
+                  OutlinedButton.icon(
+                    key: const Key('overlay_redo_btn'),
+                    style: OutlinedButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    onPressed: _redoStack.isEmpty ? null : _redo,
+                    icon: const Icon(Icons.redo, size: 15),
+                    label: const Text('やり直し'),
+                  ),
+                  TextButton.icon(
+                    key: const Key('overlay_discard_btn'),
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    onPressed: hasUnsaved ? _discardUnsavedChanges : null,
+                    icon: const Icon(Icons.restore, size: 15),
+                    label: const Text('変更を破棄'),
+                  ),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    decoration: BoxDecoration(
+                      color: liveSync
+                          ? p.accent.withValues(alpha: 0.1)
+                          : p.cardBg,
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(
+                        color: liveSync
+                            ? p.accent.withValues(alpha: 0.5)
+                            : p.border,
+                      ),
+                    ),
+                    child: Tooltip(
+                      message:
+                          'ON にするとスタイル編集を 300ms 後に自動で OBS・プレビューへ反映します（ポート変更は手動保存時のみ適用）',
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.bolt,
+                            size: 15,
+                            color: liveSync ? p.accent : p.textSecondary,
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            'ライブ自動反映',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: liveSync ? p.accent : p.textSecondary,
+                            ),
+                          ),
+                          Switch(
+                            key: const Key('overlay_live_sync_switch'),
+                            value: liveSync,
+                            onChanged: (v) async {
+                              await ctrl.updateUiPreferences(
+                                overlayLiveSync: v,
+                                notice: v
+                                    ? 'ライブ自動反映をオンにしました（スタイル編集が自動で OBS へ反映されます）'
+                                    : 'ライブ自動反映をオフにしました（「保存して即時反映」で適用されます）',
+                              );
+                              if (v && mounted && _hasUnsavedChanges) {
+                                _scheduleLiveSyncIfEnabled();
+                              }
+                            },
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
                   FilledButton.icon(
+                    key: const Key('overlay_save_btn'),
                     onPressed: _save,
                     icon: const Icon(Icons.save_outlined, size: 17),
                     label: const Text('保存して即時反映'),
                   ),
                 ],
               ),
-              const SizedBox(height: 10),
+              const SizedBox(height: 8),
               // タブ下の水平スライドバー ＆ マウススクロールホイール対応タブバー
               Listener(
                 onPointerSignal: (event) {
@@ -706,11 +1402,11 @@ class _OverlayScreenState extends State<OverlayScreen>
                 title: 'トークモニターオーバーレイのデザイン',
                 presets: _studioPresets,
                 selectedId: _commentsTheme,
-                onSelect: (id) => setState(() => _commentsTheme = id),
+                onSelect: (id) => _applyEdit(() => _commentsTheme = id),
                 bgColor: _commentsBgColor,
-                onBgChanged: (bg) => setState(() => _commentsBgColor = bg),
+                onBgChanged: (bg) => _applyEdit(() => _commentsBgColor = bg),
                 fontFamily: _commentsFont,
-                onFontChanged: (f) => setState(() => _commentsFont = f),
+                onFontChanged: (f) => _applyEdit(() => _commentsFont = f),
                 cssController: _commentsCssCtrl,
                 previewUrl:
                     '${widget.controller.overlayBaseUrl}/overlay/preview/comments',
@@ -727,11 +1423,11 @@ class _OverlayScreenState extends State<OverlayScreen>
                 title: 'エールボックスオーバーレイのデザイン',
                 presets: _studioPresets,
                 selectedId: _superchatTheme,
-                onSelect: (id) => setState(() => _superchatTheme = id),
+                onSelect: (id) => _applyEdit(() => _superchatTheme = id),
                 bgColor: _superchatBgColor,
-                onBgChanged: (bg) => setState(() => _superchatBgColor = bg),
+                onBgChanged: (bg) => _applyEdit(() => _superchatBgColor = bg),
                 fontFamily: _superchatFont,
-                onFontChanged: (f) => setState(() => _superchatFont = f),
+                onFontChanged: (f) => _applyEdit(() => _superchatFont = f),
                 cssController: _superchatCssCtrl,
                 previewUrl:
                     '${widget.controller.overlayBaseUrl}/overlay/preview/superchat',
@@ -748,11 +1444,11 @@ class _OverlayScreenState extends State<OverlayScreen>
                 title: 'スポットテロップオーバーレイのデザイン',
                 presets: _studioPresets,
                 selectedId: _pickupTheme,
-                onSelect: (id) => setState(() => _pickupTheme = id),
+                onSelect: (id) => _applyEdit(() => _pickupTheme = id),
                 bgColor: _pickupBgColor,
-                onBgChanged: (bg) => setState(() => _pickupBgColor = bg),
+                onBgChanged: (bg) => _applyEdit(() => _pickupBgColor = bg),
                 fontFamily: _pickupFont,
-                onFontChanged: (f) => setState(() => _pickupFont = f),
+                onFontChanged: (f) => _applyEdit(() => _pickupFont = f),
                 cssController: _pickupCssCtrl,
                 previewUrl:
                     '${widget.controller.overlayBaseUrl}/overlay/preview/pickup',
@@ -769,11 +1465,11 @@ class _OverlayScreenState extends State<OverlayScreen>
                 title: 'ライブアンケートオーバーレイのデザイン',
                 presets: _studioPresets,
                 selectedId: _pollTheme,
-                onSelect: (id) => setState(() => _pollTheme = id),
+                onSelect: (id) => _applyEdit(() => _pollTheme = id),
                 bgColor: _pollBgColor,
-                onBgChanged: (bg) => setState(() => _pollBgColor = bg),
+                onBgChanged: (bg) => _applyEdit(() => _pollBgColor = bg),
                 fontFamily: _pollFont,
-                onFontChanged: (f) => setState(() => _pollFont = f),
+                onFontChanged: (f) => _applyEdit(() => _pollFont = f),
                 cssController: _pollCssCtrl,
                 previewUrl:
                     '${widget.controller.overlayBaseUrl}/overlay/preview/poll',
@@ -790,11 +1486,11 @@ class _OverlayScreenState extends State<OverlayScreen>
                 title: 'エントリーレーンオーバーレイのデザイン',
                 presets: _studioPresets,
                 selectedId: _queueTheme,
-                onSelect: (id) => setState(() => _queueTheme = id),
+                onSelect: (id) => _applyEdit(() => _queueTheme = id),
                 bgColor: _queueBgColor,
-                onBgChanged: (bg) => setState(() => _queueBgColor = bg),
+                onBgChanged: (bg) => _applyEdit(() => _queueBgColor = bg),
                 fontFamily: _queueFont,
-                onFontChanged: (f) => setState(() => _queueFont = f),
+                onFontChanged: (f) => _applyEdit(() => _queueFont = f),
                 cssController: _queueCssCtrl,
                 previewUrl:
                     '${widget.controller.overlayBaseUrl}/overlay/preview/queue',
@@ -811,11 +1507,11 @@ class _OverlayScreenState extends State<OverlayScreen>
                 title: 'リアクションステージオーバーレイのデザイン',
                 presets: _studioPresets,
                 selectedId: _mediaTheme,
-                onSelect: (id) => setState(() => _mediaTheme = id),
+                onSelect: (id) => _applyEdit(() => _mediaTheme = id),
                 bgColor: _mediaBgColor,
-                onBgChanged: (bg) => setState(() => _mediaBgColor = bg),
+                onBgChanged: (bg) => _applyEdit(() => _mediaBgColor = bg),
                 fontFamily: _mediaFont,
-                onFontChanged: (f) => setState(() => _mediaFont = f),
+                onFontChanged: (f) => _applyEdit(() => _mediaFont = f),
                 cssController: _mediaCssCtrl,
                 previewUrl:
                     '${widget.controller.overlayBaseUrl}/overlay/preview/media',
@@ -832,11 +1528,11 @@ class _OverlayScreenState extends State<OverlayScreen>
                 title: 'ドローボックスオーバーレイのデザイン',
                 presets: _studioPresets,
                 selectedId: _lotteryTheme,
-                onSelect: (id) => setState(() => _lotteryTheme = id),
+                onSelect: (id) => _applyEdit(() => _lotteryTheme = id),
                 bgColor: _lotteryBgColor,
-                onBgChanged: (bg) => setState(() => _lotteryBgColor = bg),
+                onBgChanged: (bg) => _applyEdit(() => _lotteryBgColor = bg),
                 fontFamily: _lotteryFont,
-                onFontChanged: (f) => setState(() => _lotteryFont = f),
+                onFontChanged: (f) => _applyEdit(() => _lotteryFont = f),
                 cssController: _lotteryCssCtrl,
                 previewUrl:
                     '${widget.controller.overlayBaseUrl}/overlay/preview/lottery',
@@ -853,11 +1549,11 @@ class _OverlayScreenState extends State<OverlayScreen>
                 title: 'コールカウンターオーバーレイのデザイン',
                 presets: _studioPresets,
                 selectedId: _counterTheme,
-                onSelect: (id) => setState(() => _counterTheme = id),
+                onSelect: (id) => _applyEdit(() => _counterTheme = id),
                 bgColor: _counterBgColor,
-                onBgChanged: (bg) => setState(() => _counterBgColor = bg),
+                onBgChanged: (bg) => _applyEdit(() => _counterBgColor = bg),
                 fontFamily: _counterFont,
-                onFontChanged: (f) => setState(() => _counterFont = f),
+                onFontChanged: (f) => _applyEdit(() => _counterFont = f),
                 cssController: _counterCssCtrl,
                 previewUrl:
                     '${widget.controller.overlayBaseUrl}/overlay/preview/counter',
@@ -874,11 +1570,11 @@ class _OverlayScreenState extends State<OverlayScreen>
                 title: 'ウェルカムカウンターオーバーレイのデザイン',
                 presets: _studioPresets,
                 selectedId: _firstTimeTheme,
-                onSelect: (id) => setState(() => _firstTimeTheme = id),
+                onSelect: (id) => _applyEdit(() => _firstTimeTheme = id),
                 bgColor: _firstTimeBgColor,
-                onBgChanged: (bg) => setState(() => _firstTimeBgColor = bg),
+                onBgChanged: (bg) => _applyEdit(() => _firstTimeBgColor = bg),
                 fontFamily: _firstTimeFont,
-                onFontChanged: (f) => setState(() => _firstTimeFont = f),
+                onFontChanged: (f) => _applyEdit(() => _firstTimeFont = f),
                 cssController: _firstTimeCssCtrl,
                 previewUrl:
                     '${widget.controller.overlayBaseUrl}/overlay/preview/first_time',
@@ -1091,7 +1787,7 @@ class _OverlayScreenState extends State<OverlayScreen>
                               max: 36,
                               divisions: 24,
                               onChanged: (v) =>
-                                  setState(() => _fontSize = v.round()),
+                                  _applyEdit(() => _fontSize = v.round()),
                             ),
                           ],
                         ),
@@ -1109,7 +1805,7 @@ class _OverlayScreenState extends State<OverlayScreen>
                               max: 100,
                               divisions: 19,
                               onChanged: (v) =>
-                                  setState(() => _maxItems = v.round()),
+                                  _applyEdit(() => _maxItems = v.round()),
                             ),
                           ],
                         ),
@@ -1124,7 +1820,7 @@ class _OverlayScreenState extends State<OverlayScreen>
                           dense: true,
                           contentPadding: EdgeInsets.zero,
                           value: _showIcons,
-                          onChanged: (v) => setState(() => _showIcons = v),
+                          onChanged: (v) => _applyEdit(() => _showIcons = v),
                           title: const Text('ユーザーアイコンを表示する'),
                         ),
                       ),
@@ -1133,7 +1829,8 @@ class _OverlayScreenState extends State<OverlayScreen>
                           dense: true,
                           contentPadding: EdgeInsets.zero,
                           value: _showTimestamps,
-                          onChanged: (v) => setState(() => _showTimestamps = v),
+                          onChanged: (v) =>
+                              _applyEdit(() => _showTimestamps = v),
                           title: const Text('時刻を表示する'),
                         ),
                       ),
@@ -1143,7 +1840,7 @@ class _OverlayScreenState extends State<OverlayScreen>
                   ColorPickerRow(
                     label: 'スタンダード時の吹き出し背景色',
                     hexValue: _defaultBg,
-                    onChanged: (v) => setState(() => _defaultBg = v),
+                    onChanged: (v) => _applyEdit(() => _defaultBg = v),
                   ),
                   const SizedBox(height: 12),
                   ColorPickerRow(
@@ -1156,7 +1853,7 @@ class _OverlayScreenState extends State<OverlayScreen>
                       '#ECFDF5',
                       '#18181B',
                     ],
-                    onChanged: (v) => setState(() => _defaultText = v),
+                    onChanged: (v) => _applyEdit(() => _defaultText = v),
                   ),
                 ],
               ),
@@ -1250,6 +1947,33 @@ class _OverlayScreenState extends State<OverlayScreen>
                   onPressed: () => _copy(previewUrl, '$title（プレビュー専用）'),
                   icon: const Icon(Icons.copy, size: 15),
                   label: const Text('プレビュー URL をコピー'),
+                ),
+              ),
+              Tooltip(
+                message: 'このタブのプリセット・ビジュアル装飾・フォント・CSS を JSON ファイルへ書き出します',
+                child: OutlinedButton.icon(
+                  key: Key('overlay_export_style_$overlayKey'),
+                  onPressed: () => _exportTabStyleJson(
+                    overlayKey: overlayKey,
+                    themeId: selectedId,
+                    bgColor: bgColor,
+                    fontFamily: fontFamily,
+                    customCss: cssController.text,
+                  ),
+                  icon: const Icon(Icons.file_upload_outlined, size: 16),
+                  label: const Text('スタイル書き出し'),
+                ),
+              ),
+              Tooltip(
+                message: '他の配信者から共有されたスタイル JSON ファイルをこのタブへ読み込みます',
+                child: OutlinedButton.icon(
+                  key: Key('overlay_import_style_$overlayKey'),
+                  onPressed: () => _importTabStyleJson(
+                    overlayKey: overlayKey,
+                    cssController: cssController,
+                  ),
+                  icon: const Icon(Icons.file_download_outlined, size: 16),
+                  label: const Text('スタイル読み込み'),
                 ),
               ),
             ],
@@ -1391,7 +2115,8 @@ class _OverlayScreenState extends State<OverlayScreen>
             fontFamily: effectiveFont,
             sampleAuthor: sampleAuthor,
             sampleText: sampleText,
-            onChanged: (next) => setState(() => _visualStyles[overlayKey] = next),
+            onChanged: (next) =>
+                _applyEdit(() => _visualStyles[overlayKey] = next),
             onCopyToAll: () => _copyStyleToAll(visualStyle),
           ),
           const SizedBox(height: 14),
@@ -1438,13 +2163,15 @@ class _OverlayScreenState extends State<OverlayScreen>
                     const Spacer(),
                     TextButton.icon(
                       onPressed: () {
-                        setState(() {
+                        _applyEdit(() {
+                          _suppressTextListeners = true;
                           if (cssController.text.trim().isEmpty) {
                             cssController.text = sampleCss;
                           } else {
                             cssController.text =
                                 '${cssController.text}\n\n$sampleCss';
                           }
+                          _suppressTextListeners = false;
                         });
                       },
                       icon: const Icon(Icons.code, size: 15),
@@ -1452,7 +2179,11 @@ class _OverlayScreenState extends State<OverlayScreen>
                     ),
                     const SizedBox(width: 6),
                     TextButton.icon(
-                      onPressed: () => setState(() => cssController.clear()),
+                      onPressed: () => _applyEdit(() {
+                        _suppressTextListeners = true;
+                        cssController.clear();
+                        _suppressTextListeners = false;
+                      }),
                       icon: const Icon(Icons.clear, size: 15),
                       label: const Text('CSS をクリア'),
                     ),

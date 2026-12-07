@@ -1,6 +1,7 @@
 pub mod api;
 pub mod backup;
 pub mod db;
+pub mod diagnostics;
 pub mod engine;
 pub mod fonts;
 mod frb_generated;
@@ -16,5 +17,6 @@ pub mod platform;
 pub mod profile;
 pub mod remote;
 pub mod report;
+pub mod secret_store;
 pub mod state;
 pub mod updater;

@@ -332,8 +332,7 @@
     const iconKey = `${e.user_icon_url || ''}|${e.user_name || ''}`;
     if (entry.iconKey !== iconKey) {
       entry.iconKey = iconKey;
-      entry.img.src = e.user_icon_url || StosupOverlay.fallbackAvatar(e.user_name);
-      entry.img.onerror = () => { entry.img.src = StosupOverlay.fallbackAvatar(e.user_name); };
+      StosupOverlay.applyAvatarImg(entry.img, e.user_icon_url, e.user_name);
     }
 
     const userName = e.user_name || '';

@@ -6,6 +6,20 @@ use rand::Rng;
 
 use crate::models::{QrCodeMatrix, RemoteAccessConfig, RemoteAccessStatus};
 
+/// 定数時間文字列比較（タイミング攻撃防止）
+pub fn constant_time_eq(a: &str, b: &str) -> bool {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    let max_len = ab.len().max(bb.len());
+    let mut diff: u8 = if ab.len() == bb.len() { 0 } else { 1 };
+    for i in 0..max_len {
+        let x = ab.get(i).copied().unwrap_or(0);
+        let y = bb.get(i).copied().unwrap_or(0);
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
 /// 6 桁のランダム数字 PIN コードを生成する
 pub fn generate_pin_code() -> String {
     let mut rng = rand::thread_rng();
@@ -304,7 +318,8 @@ pub fn detect_local_lan_ips() -> Vec<String> {
     let adapter_candidates = {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        std::process::Command::new("ipconfig")
+        let ipconfig_path = crate::secret_store::windows_system32_exe("ipconfig.exe");
+        std::process::Command::new(ipconfig_path)
             .creation_flags(CREATE_NO_WINDOW)
             .output()
             .map(|output| {

@@ -249,7 +249,7 @@
       lastProfilesSig = '';
       return;
     }
-    const accent = (ftState.config && ftState.config.accent_color) || '#22a06b';
+    const accent = StosupOverlay.safeCssColor(ftState.config && ftState.config.accent_color, '#22a06b');
     if (document.documentElement.style.getPropertyValue('--accent') !== accent) {
       document.documentElement.style.setProperty('--accent', accent);
     }
@@ -310,8 +310,7 @@
           row.className = 'ft-user';
           const img = document.createElement('img');
           img.className = 'ft-avatar';
-          img.src = u.user_icon_url || StosupOverlay.fallbackAvatar(u.user_name);
-          img.onerror = () => { img.src = StosupOverlay.fallbackAvatar(u.user_name); };
+          StosupOverlay.applyAvatarImg(img, u.user_icon_url, u.user_name);
           const name = document.createElement('div');
           name.className = 'ft-user-name';
           name.textContent = u.user_name;

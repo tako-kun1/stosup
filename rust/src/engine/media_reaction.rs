@@ -112,8 +112,9 @@ fn matches_trigger(rule: &MediaReactionRule, ctx: &MediaEvalContext<'_>) -> bool
         ),
         MediaTriggerType::Keyword => {
             // WordParty と同様に 1行1パターン（空欄時はすべてのコメントに反応・Vec 確保なしの単一走査）
+            const MAX_KEYWORD_LINES_PER_RULE: usize = 64;
             let mut has_pattern = false;
-            for raw_line in rule.pattern.lines() {
+            for raw_line in rule.pattern.lines().take(MAX_KEYWORD_LINES_PER_RULE) {
                 let pat = raw_line.trim();
                 if pat.is_empty() {
                     continue;

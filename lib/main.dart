@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'screens/automation_screen.dart';
@@ -119,7 +120,9 @@ class StosupShell extends StatefulWidget {
 }
 
 class _StosupShellState extends State<StosupShell> {
+  static const int _tabCount = 15;
   int _selectedIndex = 0;
+  final List<bool> _visitedTabs = List<bool>.filled(_tabCount, false)..[0] = true;
   bool _startupNotesShown = false;
   late int _lastShellRevision;
 
@@ -129,14 +132,21 @@ class _StosupShellState extends State<StosupShell> {
     _lastShellRevision = widget.controller.topicRevision(StosupTopic.shell);
     widget.controller.addListener(_onStateChanged);
     widget.controller.onNotice = _showNotice;
+    widget.controller.onRequestTabSwitch = _selectTab;
+    widget.controller.setActiveTabIndex(_selectedIndex);
     widget.controller.setUsersViewActive(
       _selectedIndex == 8 || _selectedIndex == 9,
     );
   }
 
   void _selectTab(int idx) {
+    if (idx < 0 || idx >= _tabCount) return;
     if (_selectedIndex == idx) return;
-    setState(() => _selectedIndex = idx);
+    setState(() {
+      _selectedIndex = idx;
+      _visitedTabs[idx] = true;
+    });
+    widget.controller.setActiveTabIndex(idx);
     widget.controller.setUsersViewActive(idx == 8 || idx == 9);
   }
 
@@ -144,6 +154,9 @@ class _StosupShellState extends State<StosupShell> {
   void dispose() {
     if (widget.controller.onNotice == _showNotice) {
       widget.controller.onNotice = null;
+    }
+    if (widget.controller.onRequestTabSwitch == _selectTab) {
+      widget.controller.onRequestTabSwitch = null;
     }
     widget.controller.removeListener(_onStateChanged);
     super.dispose();
@@ -246,47 +259,60 @@ class _StosupShellState extends State<StosupShell> {
     }
   }
 
+  Widget _buildScreenByIndex(int idx) {
+    final c = widget.controller;
+    switch (idx) {
+      case 0:
+        return CommentsScreen(controller: c);
+      case 1:
+        return SuperchatScreen(controller: c);
+      case 2:
+        return HighlightRulesScreen(controller: c);
+      case 3:
+        return MediaReactionScreen(controller: c);
+      case 4:
+        return CountersScreen(controller: c);
+      case 5:
+        return FirstTimeScreen(controller: c);
+      case 6:
+        return PollScreen(controller: c);
+      case 7:
+        return QueueScreen(controller: c);
+      case 8:
+        return LotteryScreen(controller: c);
+      case 9:
+        return UsersScreen(controller: c);
+      case 10:
+        return OverlayScreen(controller: c);
+      case 11:
+        return ModsScreen(controller: c);
+      case 12:
+        return AutomationScreen(controller: c);
+      case 13:
+        return ReportScreen(controller: c);
+      case 14:
+        return SettingsScreen(controller: c);
+      default:
+        return CommentsScreen(controller: c);
+    }
+  }
+
+  /// 一度開いた画面の状態（未保存編集・検索語・スクロール位置）を保持する遅延初期化 IndexedStack
   Widget _buildBody() {
     final c = widget.controller;
-    return _TopicScopedScreen(
-      controller: c,
-      topic: _topicForIndex(_selectedIndex),
-      builder: () {
-        switch (_selectedIndex) {
-          case 0:
-            return CommentsScreen(controller: c);
-          case 1:
-            return SuperchatScreen(controller: c);
-          case 2:
-            return HighlightRulesScreen(controller: c);
-          case 3:
-            return MediaReactionScreen(controller: c);
-          case 4:
-            return CountersScreen(controller: c);
-          case 5:
-            return FirstTimeScreen(controller: c);
-          case 6:
-            return PollScreen(controller: c);
-          case 7:
-            return QueueScreen(controller: c);
-          case 8:
-            return LotteryScreen(controller: c);
-          case 9:
-            return UsersScreen(controller: c);
-          case 10:
-            return OverlayScreen(controller: c);
-          case 11:
-            return ModsScreen(controller: c);
-          case 12:
-            return AutomationScreen(controller: c);
-          case 13:
-            return ReportScreen(controller: c);
-          case 14:
-            return SettingsScreen(controller: c);
-          default:
-            return CommentsScreen(controller: c);
+    return IndexedStack(
+      index: _selectedIndex,
+      children: List<Widget>.generate(_tabCount, (idx) {
+        if (!_visitedTabs[idx]) {
+          return const SizedBox.shrink();
         }
-      },
+        return _TopicScopedScreen(
+          key: ValueKey('tab_scope_$idx'),
+          controller: c,
+          topic: _topicForIndex(idx),
+          builder: () => _buildScreenByIndex(idx),
+        );
+      }),
     );
   }
 
@@ -347,8 +373,37 @@ class _StosupShellState extends State<StosupShell> {
     final allLotteryOff =
         !flags.userLotteryEnabled && !flags.commentLotteryEnabled;
     final isDarkNow = Theme.of(context).brightness == Brightness.dark;
+    final sidebarCollapsed = ctrl.uiPreferences.sidebarCollapsed;
+    final String? overlayBadge = !flags.obsOverlayEnabled
+        ? 'OFF'
+        : (ctrl.overlayHasUnsavedChanges
+            ? '未保存'
+            : (ctrl.overlayClientStats.productionClients > 0
+                ? 'OBS ${ctrl.overlayClientStats.productionClients}'
+                : null));
+    final Color overlayBadgeColor = !flags.obsOverlayEnabled
+        ? p.textMuted
+        : (ctrl.overlayHasUnsavedChanges ? p.warning : p.success);
 
-    return Scaffold(
+    return CallbackShortcuts(
+      bindings: <ShortcutActivator, VoidCallback>{
+        const SingleActivator(LogicalKeyboardKey.keyS, control: true):
+            ctrl.dispatchShortcutSave,
+        const SingleActivator(LogicalKeyboardKey.keyF, control: true):
+            ctrl.dispatchShortcutSearch,
+        const SingleActivator(LogicalKeyboardKey.keyZ, control: true):
+            ctrl.dispatchShortcutUndo,
+        const SingleActivator(LogicalKeyboardKey.keyY, control: true):
+            ctrl.dispatchShortcutRedo,
+        const SingleActivator(
+          LogicalKeyboardKey.keyZ,
+          control: true,
+          shift: true,
+        ): ctrl.dispatchShortcutRedo,
+      },
+      child: Focus(
+        autofocus: true,
+        child: Scaffold(
       body: Column(
         children: [
           // 新バージョン通知バー（pre 版は自動更新せず利用可能アナウンスのみ）
@@ -431,67 +486,141 @@ class _StosupShellState extends State<StosupShell> {
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                // 左サイドバー（落ち着いたデスクトップツール調）
+                // 左サイドバー（4グループ見出し＋折りたたみ 212px ⇄ 64px）
                 Container(
-                  width: 212,
+                  width: sidebarCollapsed ? 64 : 212,
                   decoration: BoxDecoration(
                     color: p.sidebarBg,
                     border: Border(right: BorderSide(color: p.border)),
                   ),
                   child: Column(
                     children: [
-                      // ブランドヘッダー（統一ロゴ維持）
+                      // ブランドヘッダー ＆ 折りたたみトグル
                       Padding(
-                        padding: const EdgeInsets.fromLTRB(14, 16, 14, 14),
-                        child: Row(
-                          children: [
-                            Container(
-                              width: 34,
-                              height: 34,
-                              decoration: BoxDecoration(
-                                gradient: const LinearGradient(
-                                  colors: [
-                                    Color(0xFF38BDF8),
-                                    Color(0xFF818CF8),
-                                  ],
-                                ),
-                                borderRadius: BorderRadius.circular(9),
-                              ),
-                              child: const Icon(Icons.podcasts,
-                                  color: Colors.white, size: 20),
-                            ),
-                            const SizedBox(width: 10),
-                            Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  'Stosup',
-                                  style: TextStyle(
-                                    fontSize: 16,
-                                    fontWeight: FontWeight.w800,
-                                    color: p.textPrimary,
+                        padding: sidebarCollapsed
+                            ? const EdgeInsets.fromLTRB(8, 12, 8, 8)
+                            : const EdgeInsets.fromLTRB(12, 14, 6, 12),
+                        child: sidebarCollapsed
+                            ? Column(
+                                children: [
+                                  Tooltip(
+                                    message: 'Stosup v${ctrl.appVersion}',
+                                    child: Container(
+                                      width: 32,
+                                      height: 32,
+                                      decoration: BoxDecoration(
+                                        gradient: const LinearGradient(
+                                          colors: [
+                                            Color(0xFF38BDF8),
+                                            Color(0xFF818CF8),
+                                          ],
+                                        ),
+                                        borderRadius: BorderRadius.circular(8),
+                                      ),
+                                      child: const Icon(Icons.podcasts,
+                                          color: Colors.white, size: 18),
+                                    ),
                                   ),
-                                ),
-                                Text(
-                                  'v${ctrl.appVersion}',
-                                  style: TextStyle(
-                                      fontSize: 11, color: p.textMuted),
-                                ),
-                              ],
-                            ),
-                          ],
-                        ),
+                                  const SizedBox(height: 6),
+                                  IconButton(
+                                    key: const Key('sidebar_collapse_toggle'),
+                                    tooltip: 'サイドバーを展開',
+                                    visualDensity: VisualDensity.compact,
+                                    padding: EdgeInsets.zero,
+                                    constraints: const BoxConstraints(
+                                      minWidth: 32,
+                                      minHeight: 28,
+                                    ),
+                                    onPressed: () => ctrl.updateUiPreferences(
+                                      sidebarCollapsed: false,
+                                    ),
+                                    icon: Icon(
+                                      Icons.chevron_right,
+                                      size: 18,
+                                      color: p.textSecondary,
+                                    ),
+                                  ),
+                                ],
+                              )
+                            : Row(
+                                children: [
+                                  Container(
+                                    width: 34,
+                                    height: 34,
+                                    decoration: BoxDecoration(
+                                      gradient: const LinearGradient(
+                                        colors: [
+                                          Color(0xFF38BDF8),
+                                          Color(0xFF818CF8),
+                                        ],
+                                      ),
+                                      borderRadius: BorderRadius.circular(9),
+                                    ),
+                                    child: const Icon(Icons.podcasts,
+                                        color: Colors.white, size: 20),
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          'Stosup',
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 16,
+                                            fontWeight: FontWeight.w800,
+                                            color: p.textPrimary,
+                                          ),
+                                        ),
+                                        Text(
+                                          'v${ctrl.appVersion}',
+                                          style: TextStyle(
+                                              fontSize: 11, color: p.textMuted),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  IconButton(
+                                    key: const Key('sidebar_collapse_toggle'),
+                                    tooltip: 'サイドバーを折りたたむ',
+                                    visualDensity: VisualDensity.compact,
+                                    padding: EdgeInsets.zero,
+                                    constraints: const BoxConstraints(
+                                      minWidth: 28,
+                                      minHeight: 28,
+                                    ),
+                                    onPressed: () => ctrl.updateUiPreferences(
+                                      sidebarCollapsed: true,
+                                    ),
+                                    icon: Icon(
+                                      Icons.chevron_left,
+                                      size: 18,
+                                      color: p.textSecondary,
+                                    ),
+                                  ),
+                                ],
+                              ),
                       ),
                       const Divider(height: 1),
-                      const SizedBox(height: 8),
                       Expanded(
                         child: ListView(
-                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                          padding: EdgeInsets.symmetric(
+                            horizontal: sidebarCollapsed ? 6 : 8,
+                            vertical: 6,
+                          ),
                           children: [
+                            _NavSectionHeader(
+                              label: '配信ライブ操作',
+                              collapsed: sidebarCollapsed,
+                              isFirst: true,
+                            ),
                             _NavTile(
                               icon: Icons.chat_bubble_outline,
                               label: 'トークモニター',
                               selected: _selectedIndex == 0,
+                              collapsed: sidebarCollapsed,
                               badge: !flags.commentDisplayEnabled
                                   ? 'OFF'
                                   : (connected ? 'LIVE' : null),
@@ -505,6 +634,7 @@ class _StosupShellState extends State<StosupShell> {
                               icon: Icons.volunteer_activism_outlined,
                               label: 'エールボックス',
                               selected: _selectedIndex == 1,
+                              collapsed: sidebarCollapsed,
                               badge: !flags.superchatEnabled
                                   ? 'OFF'
                                   : (ctrl.unreadMonetizationCount > 0
@@ -517,51 +647,10 @@ class _StosupShellState extends State<StosupShell> {
                               onTap: () => _selectTab(1),
                             ),
                             _NavTile(
-                              icon: Icons.palette_outlined,
-                              label: 'ハイライトサイン',
-                              selected: _selectedIndex == 2,
-                              badge: !flags.wordHighlightEnabled ? 'OFF' : null,
-                              badgeColor: p.textMuted,
-                              dimmed: !flags.wordHighlightEnabled,
-                              onTap: () => _selectTab(2),
-                            ),
-                            _NavTile(
-                              icon: Icons.movie_filter_outlined,
-                              label: 'リアクションステージ',
-                              selected: _selectedIndex == 3,
-                              badge: !flags.mediaReactionEnabled ? 'OFF' : null,
-                              badgeColor: p.textMuted,
-                              dimmed: !flags.mediaReactionEnabled,
-                              onTap: () => _selectTab(3),
-                            ),
-                            _NavTile(
-                              icon: Icons.pin_outlined,
-                              label: 'コールカウンター',
-                              selected: _selectedIndex == 4,
-                              badge: !flags.wordCounterEnabled ? 'OFF' : null,
-                              badgeColor: p.textMuted,
-                              dimmed: !flags.wordCounterEnabled,
-                              onTap: () => _selectTab(4),
-                            ),
-                            _NavTile(
-                              icon: Icons.waving_hand_outlined,
-                              label: 'ウェルカムカウンター',
-                              selected: _selectedIndex == 5,
-                              badge: !flags.firstTimeCounterEnabled
-                                  ? 'OFF'
-                                  : (ctrl.firstTimeState.count > BigInt.zero
-                                      ? ctrl.firstTimeState.count.toString()
-                                      : null),
-                              badgeColor: !flags.firstTimeCounterEnabled
-                                  ? p.textMuted
-                                  : p.success,
-                              dimmed: !flags.firstTimeCounterEnabled,
-                              onTap: () => _selectTab(5),
-                            ),
-                            _NavTile(
                               icon: Icons.poll_outlined,
                               label: 'ライブアンケート',
                               selected: _selectedIndex == 6,
+                              collapsed: sidebarCollapsed,
                               badge: !flags.pollEnabled
                                   ? 'OFF'
                                   : (ctrl.pollState.isActive ? '受付中' : null),
@@ -575,6 +664,7 @@ class _StosupShellState extends State<StosupShell> {
                               icon: Icons.queue_play_next,
                               label: 'エントリーレーン',
                               selected: _selectedIndex == 7,
+                              collapsed: sidebarCollapsed,
                               badge: !flags.queueEnabled
                                   ? 'OFF'
                                   : (ctrl.queueState.config.isAccepting
@@ -586,10 +676,15 @@ class _StosupShellState extends State<StosupShell> {
                               dimmed: !flags.queueEnabled,
                               onTap: () => _selectTab(7),
                             ),
+                            _NavSectionHeader(
+                              label: '参加・イベント',
+                              collapsed: sidebarCollapsed,
+                            ),
                             _NavTile(
                               icon: Icons.casino_outlined,
                               label: 'ドローボックス',
                               selected: _selectedIndex == 8,
+                              collapsed: sidebarCollapsed,
                               badge: allLotteryOff
                                   ? 'OFF'
                                   : (ctrl.commentLottery.isAccepting
@@ -601,20 +696,62 @@ class _StosupShellState extends State<StosupShell> {
                               onTap: () => _selectTab(8),
                             ),
                             _NavTile(
-                              icon: Icons.people_outline,
-                              label: 'リスナー名簿',
-                              selected: _selectedIndex == 9,
-                              badge: !flags.userTrackingEnabled ? 'OFF' : null,
+                              icon: Icons.pin_outlined,
+                              label: 'コールカウンター',
+                              selected: _selectedIndex == 4,
+                              collapsed: sidebarCollapsed,
+                              badge: !flags.wordCounterEnabled ? 'OFF' : null,
                               badgeColor: p.textMuted,
-                              dimmed: !flags.userTrackingEnabled,
-                              onTap: () => _selectTab(9),
+                              dimmed: !flags.wordCounterEnabled,
+                              onTap: () => _selectTab(4),
+                            ),
+                            _NavTile(
+                              icon: Icons.waving_hand_outlined,
+                              label: 'ウェルカムカウンター',
+                              selected: _selectedIndex == 5,
+                              collapsed: sidebarCollapsed,
+                              badge: !flags.firstTimeCounterEnabled
+                                  ? 'OFF'
+                                  : (ctrl.firstTimeState.count > BigInt.zero
+                                      ? ctrl.firstTimeState.count.toString()
+                                      : null),
+                              badgeColor: !flags.firstTimeCounterEnabled
+                                  ? p.textMuted
+                                  : p.success,
+                              dimmed: !flags.firstTimeCounterEnabled,
+                              onTap: () => _selectTab(5),
+                            ),
+                            _NavTile(
+                              icon: Icons.palette_outlined,
+                              label: 'ハイライトサイン',
+                              selected: _selectedIndex == 2,
+                              collapsed: sidebarCollapsed,
+                              badge: !flags.wordHighlightEnabled ? 'OFF' : null,
+                              badgeColor: p.textMuted,
+                              dimmed: !flags.wordHighlightEnabled,
+                              onTap: () => _selectTab(2),
+                            ),
+                            _NavTile(
+                              icon: Icons.movie_filter_outlined,
+                              label: 'リアクションステージ',
+                              selected: _selectedIndex == 3,
+                              collapsed: sidebarCollapsed,
+                              badge: !flags.mediaReactionEnabled ? 'OFF' : null,
+                              badgeColor: p.textMuted,
+                              dimmed: !flags.mediaReactionEnabled,
+                              onTap: () => _selectTab(3),
+                            ),
+                            _NavSectionHeader(
+                              label: 'デザイン・拡張',
+                              collapsed: sidebarCollapsed,
                             ),
                             _NavTile(
                               icon: Icons.brush_outlined,
                               label: 'オーバーレイスタジオ',
                               selected: _selectedIndex == 10,
-                              badge: !flags.obsOverlayEnabled ? 'OFF' : null,
-                              badgeColor: p.textMuted,
+                              collapsed: sidebarCollapsed,
+                              badge: overlayBadge,
+                              badgeColor: overlayBadgeColor,
                               dimmed: !flags.obsOverlayEnabled,
                               onTap: () => _selectTab(10),
                             ),
@@ -622,6 +759,7 @@ class _StosupShellState extends State<StosupShell> {
                               icon: Icons.extension_outlined,
                               label: 'MOD 管理',
                               selected: _selectedIndex == 11,
+                              collapsed: sidebarCollapsed,
                               badge: ctrl.enabledModCount > 0
                                   ? '${ctrl.enabledModCount}'
                                   : null,
@@ -632,24 +770,37 @@ class _StosupShellState extends State<StosupShell> {
                               icon: Icons.auto_mode_outlined,
                               label: '連携・オートメーション',
                               selected: _selectedIndex == 12,
+                              collapsed: sidebarCollapsed,
                               badge: ctrl.obsWsStatus.connected ? 'OBS' : null,
                               badgeColor: p.success,
                               onTap: () => _selectTab(12),
+                            ),
+                            _NavSectionHeader(
+                              label: 'システム',
+                              collapsed: sidebarCollapsed,
+                            ),
+                            _NavTile(
+                              icon: Icons.people_outline,
+                              label: 'リスナー名簿',
+                              selected: _selectedIndex == 9,
+                              collapsed: sidebarCollapsed,
+                              badge: !flags.userTrackingEnabled ? 'OFF' : null,
+                              badgeColor: p.textMuted,
+                              dimmed: !flags.userTrackingEnabled,
+                              onTap: () => _selectTab(9),
                             ),
                             _NavTile(
                               icon: Icons.analytics_outlined,
                               label: 'オンエアレポート',
                               selected: _selectedIndex == 13,
+                              collapsed: sidebarCollapsed,
                               onTap: () => _selectTab(13),
-                            ),
-                            const Padding(
-                              padding: EdgeInsets.symmetric(vertical: 8),
-                              child: Divider(height: 1),
                             ),
                             _NavTile(
                               icon: Icons.settings_outlined,
                               label: '設定・機能管理',
                               selected: _selectedIndex == 14,
+                              collapsed: sidebarCollapsed,
                               badge: updateInfo?.hasUpdate == true
                                   ? (updateInfo!.isPrerelease ? 'PRE' : 'NEW')
                                   : null,
@@ -661,8 +812,8 @@ class _StosupShellState extends State<StosupShell> {
                           ],
                         ),
                       ),
-                      // クイック配信プロファイル切替バー
-                      if (ctrl.streamProfiles.isNotEmpty)
+                      // クイック配信プロファイル切替バー（展開時のみ表示）
+                      if (!sidebarCollapsed && ctrl.streamProfiles.isNotEmpty)
                         Padding(
                           padding: const EdgeInsets.fromLTRB(8, 4, 8, 0),
                           child: Container(
@@ -714,67 +865,116 @@ class _StosupShellState extends State<StosupShell> {
                       // 下部ステータス ＆ クイックライト/ダーク切替
                       Container(
                         margin: const EdgeInsets.all(8),
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 10, vertical: 6),
+                        padding: sidebarCollapsed
+                            ? const EdgeInsets.symmetric(
+                                horizontal: 4, vertical: 6)
+                            : const EdgeInsets.symmetric(
+                                horizontal: 10, vertical: 6),
                         decoration: BoxDecoration(
                           color: p.cardBg,
                           borderRadius: BorderRadius.circular(6),
                           border: Border.all(color: p.border),
                         ),
-                        child: Row(
-                          children: [
-                            Container(
-                              width: 7,
-                              height: 7,
-                              decoration: BoxDecoration(
-                                color: flags.obsOverlayEnabled
-                                    ? p.success
-                                    : p.textMuted,
-                                shape: BoxShape.circle,
-                              ),
-                            ),
-                            const SizedBox(width: 7),
-                            Expanded(
-                              child: Text(
-                                ctrl.remoteAccessStatus.serverRunning
-                                    ? (ctrl.remoteAccessStatus.config
-                                            .allowLanAccess
-                                        ? 'LAN :${ctrl.overlayConfig.port}'
-                                        : 'OBS :${ctrl.overlayConfig.port}')
-                                    : (flags.obsOverlayEnabled
+                        child: sidebarCollapsed
+                            ? Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Tooltip(
+                                    message: flags.obsOverlayEnabled
                                         ? 'OBS :${ctrl.overlayConfig.port}'
-                                        : 'OBS 停止中'),
-                                style: TextStyle(
-                                  fontFamily: 'Consolas',
-                                  fontSize: 11.5,
-                                  color: p.textSecondary,
-                                ),
+                                        : 'OBS 停止中',
+                                    child: Container(
+                                      width: 8,
+                                      height: 8,
+                                      decoration: BoxDecoration(
+                                        color: flags.obsOverlayEnabled
+                                            ? p.success
+                                            : p.textMuted,
+                                        shape: BoxShape.circle,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(height: 6),
+                                  IconButton(
+                                    tooltip: isDarkNow
+                                        ? 'ライトモードへ切替'
+                                        : 'ダークモードへ切替',
+                                    visualDensity: VisualDensity.compact,
+                                    padding: EdgeInsets.zero,
+                                    constraints: const BoxConstraints(
+                                      minWidth: 28,
+                                      minHeight: 28,
+                                    ),
+                                    onPressed: () => ctrl.setThemeMode(
+                                      isDarkNow
+                                          ? AppThemeMode.light
+                                          : AppThemeMode.dark,
+                                    ),
+                                    icon: Icon(
+                                      isDarkNow
+                                          ? Icons.light_mode_outlined
+                                          : Icons.dark_mode_outlined,
+                                      size: 16,
+                                      color: p.textSecondary,
+                                    ),
+                                  ),
+                                ],
+                              )
+                            : Row(
+                                children: [
+                                  Container(
+                                    width: 7,
+                                    height: 7,
+                                    decoration: BoxDecoration(
+                                      color: flags.obsOverlayEnabled
+                                          ? p.success
+                                          : p.textMuted,
+                                      shape: BoxShape.circle,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 7),
+                                  Expanded(
+                                    child: Text(
+                                      ctrl.remoteAccessStatus.serverRunning
+                                          ? (ctrl.remoteAccessStatus.config
+                                                  .allowLanAccess
+                                              ? 'LAN :${ctrl.overlayConfig.port}'
+                                              : 'OBS :${ctrl.overlayConfig.port}')
+                                          : (flags.obsOverlayEnabled
+                                              ? 'OBS :${ctrl.overlayConfig.port}'
+                                              : 'OBS 停止中'),
+                                      style: TextStyle(
+                                        fontFamily: 'Consolas',
+                                        fontSize: 11.5,
+                                        color: p.textSecondary,
+                                      ),
+                                    ),
+                                  ),
+                                  IconButton(
+                                    tooltip: isDarkNow
+                                        ? 'ライトモードへ切替'
+                                        : 'ダークモードへ切替',
+                                    visualDensity: VisualDensity.compact,
+                                    padding: EdgeInsets.zero,
+                                    constraints: const BoxConstraints(
+                                      minWidth: 28,
+                                      minHeight: 28,
+                                    ),
+                                    onPressed: () => ctrl.setThemeMode(
+                                      isDarkNow
+                                          ? AppThemeMode.light
+                                          : AppThemeMode.dark,
+                                    ),
+                                    icon: Icon(
+                                      isDarkNow
+                                          ? Icons.light_mode_outlined
+                                          : Icons.dark_mode_outlined,
+                                      size: 16,
+                                      color: p.textSecondary,
+                                    ),
+                                  ),
+                                ],
                               ),
-                            ),
-                            IconButton(
-                              tooltip:
-                                  isDarkNow ? 'ライトモードへ切替' : 'ダークモードへ切替',
-                              visualDensity: VisualDensity.compact,
-                              padding: EdgeInsets.zero,
-                              constraints: const BoxConstraints(
-                                minWidth: 28,
-                                minHeight: 28,
-                              ),
-                              onPressed: () => ctrl.setThemeMode(
-                                isDarkNow
-                                    ? AppThemeMode.light
-                                    : AppThemeMode.dark,
-                              ),
-                              icon: Icon(
-                                isDarkNow
-                                    ? Icons.light_mode_outlined
-                                    : Icons.dark_mode_outlined,
-                                size: 16,
-                                color: p.textSecondary,
-                              ),
-                            ),
-                          ],
-                        ),
                       ),
                     ],
                   ),
@@ -787,6 +987,8 @@ class _StosupShellState extends State<StosupShell> {
           ),
         ],
       ),
+        ),
+      ),
     );
   }
 }
@@ -794,6 +996,7 @@ class _StosupShellState extends State<StosupShell> {
 /// 対象トピックのリビジョンが変化したときだけ画面本体を再ビルドするスコープ境界
 class _TopicScopedScreen extends StatefulWidget {
   const _TopicScopedScreen({
+    super.key,
     required this.controller,
     required this.topic,
     required this.builder,
@@ -849,12 +1052,51 @@ class _TopicScopedScreenState extends State<_TopicScopedScreen> {
   Widget build(BuildContext context) => widget.builder();
 }
 
+class _NavSectionHeader extends StatelessWidget {
+  const _NavSectionHeader({
+    required this.label,
+    required this.collapsed,
+    this.isFirst = false,
+  });
+
+  final String label;
+  final bool collapsed;
+  final bool isFirst;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    if (collapsed) {
+      if (isFirst) return const SizedBox(height: 2);
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: 6, horizontal: 6),
+        child: Divider(height: 1),
+      );
+    }
+    return Padding(
+      padding: EdgeInsets.fromLTRB(10, isFirst ? 4 : 10, 10, 4),
+      child: Text(
+        label,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(
+          fontSize: 10.5,
+          fontWeight: FontWeight.w700,
+          letterSpacing: 0.4,
+          color: p.textMuted,
+        ),
+      ),
+    );
+  }
+}
+
 class _NavTile extends StatelessWidget {
   const _NavTile({
     required this.icon,
     required this.label,
     required this.selected,
     required this.onTap,
+    this.collapsed = false,
     this.badge,
     this.badgeColor,
     this.dimmed = false,
@@ -864,6 +1106,7 @@ class _NavTile extends StatelessWidget {
   final String label;
   final bool selected;
   final VoidCallback onTap;
+  final bool collapsed;
   final String? badge;
   final Color? badgeColor;
   final bool dimmed;
@@ -871,6 +1114,54 @@ class _NavTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
+    final iconColor =
+        selected ? p.accent : (dimmed ? p.textMuted : p.textSecondary);
+
+    if (collapsed) {
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 2),
+        child: Tooltip(
+          message: badge != null ? '$label ($badge)' : label,
+          child: Material(
+            color: selected ? p.cardBg : Colors.transparent,
+            borderRadius: BorderRadius.circular(6),
+            child: InkWell(
+              onTap: onTap,
+              borderRadius: BorderRadius.circular(6),
+              child: Container(
+                height: 36,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(
+                    color: selected ? p.border : Colors.transparent,
+                  ),
+                ),
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    Icon(icon, size: 19, color: iconColor),
+                    if (badge != null)
+                      Positioned(
+                        top: 6,
+                        right: 10,
+                        child: Container(
+                          width: 7,
+                          height: 7,
+                          decoration: BoxDecoration(
+                            color: badgeColor ?? p.accent,
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
     return Padding(
       padding: const EdgeInsets.only(bottom: 2),
       child: Material(
@@ -886,15 +1177,13 @@ class _NavTile extends StatelessWidget {
                 color: selected ? p.border : Colors.transparent,
               ),
             ),
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
             child: Row(
               children: [
                 Icon(
                   icon,
                   size: 18,
-                  color: selected
-                      ? p.accent
-                      : (dimmed ? p.textMuted : p.textSecondary),
+                  color: iconColor,
                 ),
                 const SizedBox(width: 10),
                 Expanded(

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:stosup/main.dart';
@@ -1692,6 +1693,327 @@ void main() {
     await tester.pumpAndSettle();
     expect(ctrl.savedConfigs.last.visualStyles['comments']?.enabled, isFalse);
   });
+
+  testWidgets(
+      'v0.6.2 シェル: 最小サイズ1120x720で状態保持・未保存バッジ・サイドバー折りたたみが崩れず動作する',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1120, 720);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final ctrl = _V062FeatureTestController()..isInitialized = true;
+    addTearDown(ctrl.dispose);
+
+    await tester.pumpWidget(StosupApp(controller: ctrl));
+    await tester.pumpAndSettle();
+
+    // 4 グループ見出しが表示されること
+    expect(find.text('配信ライブ操作'), findsOneWidget);
+    expect(find.text('参加・イベント'), findsOneWidget);
+    expect(find.text('デザイン・拡張'), findsOneWidget);
+    expect(find.text('システム'), findsOneWidget);
+
+    // オーバーレイスタジオへ移動してプリセットを変更（未保存のまま）
+    await tester.tap(find.text('オーバーレイスタジオ'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('トークモニター / CSS'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('クリーン・マガジン'));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('overlay_unsaved_badge')), findsOneWidget);
+    expect(ctrl.overlayHasUnsavedChanges, isTrue);
+    expect(find.text('未保存'), findsOneWidget);
+
+    // トークモニターへ切り替えて戻っても編集中タブ・未保存状態が保持されていること
+    await tester.tap(find.text('トークモニター'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('オーバーレイスタジオ'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('overlay_unsaved_badge')), findsOneWidget);
+    expect(find.text('トークモニターオーバーレイのデザイン'), findsOneWidget);
+
+    // サイドバーを折りたたむ → 幅 64px でオーバーフローなし、状態永続化呼び出し確認
+    await tester.tap(find.byKey(const Key('sidebar_collapse_toggle')));
+    await tester.pumpAndSettle();
+    expect(ctrl.uiPreferences.sidebarCollapsed, isTrue);
+    expect(find.text('配信ライブ操作'), findsNothing);
+
+    // 再展開
+    await tester.tap(find.byKey(const Key('sidebar_collapse_toggle')));
+    await tester.pumpAndSettle();
+    expect(ctrl.uiPreferences.sidebarCollapsed, isFalse);
+    expect(find.text('配信ライブ操作'), findsOneWidget);
+  });
+
+  testWidgets(
+      'v0.6.2 トークモニター: かんたんスタート・文字サイズ・右パネル折りたたみ・クリア確認・スマート追従が動作する',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1280, 760);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final ctrl = _V062FeatureTestController();
+    addTearDown(ctrl.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.darkTheme(),
+        home: Scaffold(
+          body: ListenableBuilder(
+            listenable: ctrl,
+            builder: (_, _) => CommentsScreen(controller: ctrl),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 初回はかんたんスタートカードが表示され、非表示ボタンで閉じられる
+    expect(find.text('はじめてのかんたん 3 ステップ'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('dismiss_quick_start_btn')));
+    await tester.pumpAndSettle();
+    expect(ctrl.uiPreferences.quickStartDismissed, isTrue);
+    expect(find.text('はじめてのかんたん 3 ステップ'), findsNothing);
+
+    // 文字サイズ切替
+    await tester.tap(find.byKey(const Key('font_scale_lg')));
+    await tester.pumpAndSettle();
+    expect(ctrl.uiPreferences.commentFontScale, 'lg');
+
+    // 右パネル折りたたみ ＆ 再展開
+    expect(find.text('本日の初見さん'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('right_panel_toggle')));
+    await tester.pumpAndSettle();
+    expect(find.text('本日の初見さん'), findsNothing);
+    await tester.tap(find.byKey(const Key('right_panel_toggle')));
+    await tester.pumpAndSettle();
+    expect(find.text('本日の初見さん'), findsOneWidget);
+
+    // 多数コメントを投入してスマート自動スクロール一時停止 → 新着バッジ → 復帰を確認
+    ctrl.comments = List.generate(
+      35,
+      (i) => CommentItem(
+        id: 'c-$i',
+        sessionId: 's1',
+        platform: PlatformKind.demo,
+        userId: 'u-$i',
+        userName: '視聴者$i',
+        userIconUrl: '',
+        userMemo: '',
+        isFirstTime: false,
+        message: 'テストコメント番号 $i です！長い文章でスクロール領域を作ります。',
+        messageRuns: const [],
+        timestampMs: 1700000000000 + i * 1000,
+        isOwner: false,
+        isModerator: false,
+        isMember: false,
+        isBanned: false,
+        isNgMasked: false,
+        hiddenFromOverlay: false,
+      ),
+    );
+    ctrl.notifyListeners();
+    await tester.pumpAndSettle();
+
+    // 上方向へドラッグして過去ログ閲覧 → 自動スクロール一時停止
+    await tester.drag(find.byType(ListView).first, const Offset(0, 600));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('jump_to_latest_btn')), findsOneWidget);
+
+    // 一時停止中に新着コメントが到着 → 未読新着カウント付きボタンになる
+    ctrl.comments = [
+      ...ctrl.comments,
+      const CommentItem(
+        id: 'c-new',
+        sessionId: 's1',
+        platform: PlatformKind.demo,
+        userId: 'u-new',
+        userName: '新着さん',
+        userIconUrl: '',
+        userMemo: '',
+        isFirstTime: false,
+        message: '新着メッセージ',
+        messageRuns: [],
+        timestampMs: 1700000099000,
+        isOwner: false,
+        isModerator: false,
+        isMember: false,
+        isBanned: false,
+        isNgMasked: false,
+        hiddenFromOverlay: false,
+      ),
+    ];
+    ctrl.notifyListeners();
+    await tester.pumpAndSettle();
+    expect(find.textContaining('新着 1件'), findsOneWidget);
+
+    // 最新へ戻るボタンタップで自動追従復帰
+    await tester.tap(find.byKey(const Key('jump_to_latest_btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('jump_to_latest_btn')), findsNothing);
+
+    // クリア押下で確認ダイアログが表示され、キャンセルでは消えず「クリアする」で消える
+    await tester.tap(find.text('クリア'));
+    await tester.pumpAndSettle();
+    expect(find.text('コメント表示をクリアしますか？'), findsOneWidget);
+    await tester.tap(find.text('キャンセル'));
+    await tester.pumpAndSettle();
+    expect(ctrl.comments.isNotEmpty, isTrue);
+
+    await tester.tap(find.text('クリア'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('クリアする'));
+    await tester.pumpAndSettle();
+    expect(ctrl.clearCommentsCalled, isTrue);
+    expect(ctrl.comments, isEmpty);
+  });
+
+  testWidgets(
+      'v0.6.2 オーバーレイスタジオ: Undo/Redo・破棄・接続数・ライブ自動反映・ポート確認・JSON読込が動作する',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1360, 860);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final ctrl = _V062FeatureTestController()
+      ..overlayClientStats = OverlayClientStats(
+        serverRunning: true,
+        port: 18765,
+        productionClients: 2,
+        previewClients: 1,
+        wsLaggedCount: BigInt.zero,
+        wsSendTimeoutCount: BigInt.zero,
+        wsIdleTimeoutCount: BigInt.zero,
+        configUpdateCount: BigInt.from(3),
+      )
+      ..importedStyleJsonResponse =
+          '{"format":"stosup-overlay-style-v1","theme":"tactical","bg_color":"#00FF00","font_family":"Meiryo","custom_css":".bubble{opacity:0.9;}","visual_style":{"enabled":true,"font_size":24}}';
+    addTearDown(ctrl.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.darkTheme(),
+        home: Scaffold(body: OverlayScreen(controller: ctrl)),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // OBS / プレビュー接続数インジケータが表示されること
+    expect(find.text('OBS 2画面 / プレビュー 1画面'), findsOneWidget);
+
+    // トークモニタータブでプリセット変更 → 未保存バッジ点灯 → Undo → Redo → 破棄
+    await tester.tap(find.text('トークモニター / CSS'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('クリーン・マガジン'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('overlay_unsaved_badge')), findsOneWidget);
+
+    // Undo で未保存状態が元に戻る
+    await tester.tap(find.byKey(const Key('overlay_undo_btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('overlay_unsaved_badge')), findsNothing);
+
+    // Redo で再び未保存状態になる
+    await tester.tap(find.byKey(const Key('overlay_redo_btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('overlay_unsaved_badge')), findsOneWidget);
+
+    // 変更を破棄で元に戻る
+    await tester.tap(find.byKey(const Key('overlay_discard_btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('overlay_unsaved_badge')), findsNothing);
+
+    // スタイル JSON 読み込みで設定が反映される
+    await tester.tap(find.byKey(const Key('overlay_import_style_comments')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('overlay_unsaved_badge')), findsOneWidget);
+
+    // ライブ自動反映を ON にすると 300ms 後に自動保存されること
+    await tester.tap(find.byKey(const Key('overlay_live_sync_switch')));
+    await tester.pump(const Duration(milliseconds: 450));
+    await tester.pumpAndSettle();
+    expect(ctrl.savedOverlayConfigs.isNotEmpty, isTrue);
+    expect(ctrl.savedOverlayConfigs.last.commentsTheme, 'tactical');
+    expect(ctrl.savedOverlayConfigs.last.commentsBgColor, '#00FF00');
+    expect(ctrl.savedOverlayConfigs.last.commentsCustomCss, '.bubble{opacity:0.9;}');
+
+    // ポート変更して手動保存を押すと確認ダイアログが出る
+    await tester.tap(find.text('OBS URL・基本設定'));
+    await tester.pumpAndSettle();
+    final portField = find.widgetWithText(TextField, 'サーバーポート');
+    await tester.ensureVisible(portField);
+    await tester.enterText(portField, '19999');
+    await tester.pumpAndSettle();
+
+    final beforeCount = ctrl.savedOverlayConfigs.length;
+    await tester.tap(find.byKey(const Key('overlay_save_btn')));
+    await tester.pumpAndSettle();
+    expect(find.text('オーバーレイのポート番号を変更しますか？'), findsOneWidget);
+    await tester.tap(find.text('キャンセル'));
+    await tester.pumpAndSettle();
+    expect(ctrl.savedOverlayConfigs.length, beforeCount);
+
+    await tester.tap(find.byKey(const Key('overlay_save_btn')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('変更して保存'));
+    await tester.pumpAndSettle();
+    expect(ctrl.savedOverlayConfigs.length, beforeCount + 1);
+    expect(ctrl.savedOverlayConfigs.last.port, 19999);
+  });
+
+  testWidgets('v0.6.2 設定画面: ウィンドウ記憶トグルと暗号化診断レポートコピーが動作する',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    String? copiedClipboardText;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        final args = call.arguments as Map<dynamic, dynamic>;
+        copiedClipboardText = args['text'] as String?;
+      }
+      return null;
+    });
+    addTearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(SystemChannels.platform, null);
+    });
+
+    final ctrl = _V062FeatureTestController();
+    addTearDown(ctrl.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.darkTheme(),
+        home: Scaffold(body: SettingsScreen(controller: ctrl)),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // ウィンドウ記憶トグル切替
+    final rememberSwitch =
+        find.byKey(const Key('remember_window_bounds_switch'));
+    await tester.ensureVisible(rememberSwitch);
+    await tester.tap(rememberSwitch);
+    await tester.pumpAndSettle();
+    expect(ctrl.uiPreferences.rememberWindowBounds, isFalse);
+
+    // 暗号化診断レポートコピーボタン
+    final copyDiagBtn = find.byKey(const Key('copy_diag_report_btn'));
+    await tester.ensureVisible(copyDiagBtn);
+    await tester.tap(copyDiagBtn);
+    await tester.pumpAndSettle();
+    expect(copiedClipboardText, isNotNull);
+    expect(copiedClipboardText, contains('-----BEGIN STOSUP DIAGNOSTIC-----'));
+    expect(copiedClipboardText, contains('-----END STOSUP DIAGNOSTIC-----'));
+  });
 }
 
 OverlayConfig _cloneOverlayConfigWithFontSize(OverlayConfig c, int fontSize) {
@@ -1795,5 +2117,48 @@ class _OverlaySaveCaptureController extends StosupController {
     savedConfigs.add(config);
     overlayConfig = config;
     notifyListeners();
+  }
+}
+
+class _V062FeatureTestController extends StosupController {
+  final List<OverlayConfig> savedOverlayConfigs = [];
+  bool clearCommentsCalled = false;
+  String? importedStyleJsonResponse;
+
+  @override
+  Future<UiPreferences> performSaveUiPreferences(UiPreferences prefs) async =>
+      prefs;
+
+  @override
+  Future<OverlayClientStats> performGetOverlayClientStats() async =>
+      overlayClientStats;
+
+  @override
+  Future<OverlayConfig> performSaveOverlayConfig(OverlayConfig config) async {
+    savedOverlayConfigs.add(config);
+    return config;
+  }
+
+  @override
+  Future<void> clearComments() async {
+    clearCommentsCalled = true;
+    comments = [];
+    notifyListeners();
+  }
+
+  @override
+  Future<String?> performImportOverlayStyleJson() async =>
+      importedStyleJsonResponse;
+
+  @override
+  Future<String> performGenerateEncryptedDiagnosticReport(
+    String clientMetaJson,
+  ) async {
+    return 'Stosup Diagnostic Report\n'
+        'Version: v0.6.2 (windows-x86_64) | Generated: 2026-12-05T00:00:00Z | ID: DIAG-TEST\n'
+        'Privacy: OAuth Tokens / PIN / Private Memo / Chat Texts Excluded\n'
+        '-----BEGIN STOSUP DIAGNOSTIC-----\n'
+        'v1.X25519-CHACHA20POLY1305.FAKECIPHERTEXTFORWIDGETTEST\n'
+        '-----END STOSUP DIAGNOSTIC-----\n';
   }
 }

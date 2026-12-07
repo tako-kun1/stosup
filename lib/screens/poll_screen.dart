@@ -184,9 +184,11 @@ class _PollScreenState extends State<PollScreen> {
   void _copyOverlayUrl() {
     final url = '${widget.controller.overlayBaseUrl}/overlay/poll';
     Clipboard.setData(ClipboardData(text: url));
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('ライブアンケートの OBS 用 URL をコピーしました')),
-    );
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        const SnackBar(content: Text('ライブアンケートの OBS 用 URL をコピーしました')),
+      );
   }
 
   @override

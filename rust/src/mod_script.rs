@@ -2,6 +2,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use rhai::{Array, Dynamic, Engine, EvalAltResult, ImmutableString, Map, Scope, AST};
@@ -13,6 +14,11 @@ use crate::mods::find_mod_directory;
 
 /// 1 回のスクリプト実行で許可する最大操作数（無限ループ強制停止）
 const MAX_OPERATIONS: u64 = 50_000;
+/// 1 回のスクリプト実行で許可する最大実時間（CPU 占有・イベントループ停滞防止）
+const MAX_SCRIPT_WALL_TIME: Duration = Duration::from_millis(50);
+/// 最大変数数・ローカル関数数
+const MAX_VARIABLES: usize = 128;
+const MAX_FUNCTIONS: usize = 64;
 /// 最大関数呼び出しネスト深度
 const MAX_CALL_LEVELS: usize = 32;
 /// 式の最大ネスト深度
@@ -27,6 +33,8 @@ const MAX_ARRAY_SIZE: usize = 1024;
 const MAX_MAP_SIZE: usize = 512;
 /// 1 回のスクリプト実行で発火できる最大アクション数（暴走防止）
 const MAX_ACTIONS_PER_RUN: usize = 16;
+/// 1 回のスクリプト実行で記録できる最大ログ件数（ログフラッド防止）
+const MAX_LOGS_PER_RUN: usize = 32;
 /// 1 MOD あたり保持できる状態キー上限
 const MAX_STATE_KEYS_PER_MOD: usize = 256;
 /// 状態ストア 1 エントリあたりの最大値サイズ（JSON 換算 16 KB）
@@ -166,6 +174,8 @@ struct ActiveScriptContext {
     actions: Vec<ModScriptAction>,
     logs: Vec<ModScriptLogEntry>,
     action_limit_warned: bool,
+    log_limit_warned: bool,
+    started_at: Instant,
 }
 
 impl ActiveScriptContext {
@@ -177,10 +187,28 @@ impl ActiveScriptContext {
             actions: Vec::new(),
             logs: Vec::new(),
             action_limit_warned: false,
+            log_limit_warned: false,
+            started_at: Instant::now(),
         }
     }
 
     fn push_log(&mut self, level: &str, message: impl Into<String>) {
+        if self.logs.len() >= MAX_LOGS_PER_RUN {
+            if !self.log_limit_warned {
+                self.log_limit_warned = true;
+                self.logs.push(ModScriptLogEntry {
+                    timestamp_ms: Utc::now().timestamp_millis(),
+                    mod_id: self.mod_id.clone(),
+                    script_id: self.script_id.clone(),
+                    level: "warn".to_string(),
+                    message: format!(
+                        "1回の実行あたりのログ上限（{}件）に達したため、以降の出力を省略しました",
+                        MAX_LOGS_PER_RUN
+                    ),
+                });
+            }
+            return;
+        }
         let mut msg = message.into();
         if msg.len() > 800 {
             // UTF-8 文字境界に合わせて安全に切り詰め
@@ -267,16 +295,40 @@ fn map_to_json_string(params: Map) -> String {
 fn build_sandboxed_engine() -> Engine {
     let mut engine = Engine::new();
 
-    // 動的 eval() の実行を明示的に無効化（静的コンパイル済み AST のみ実行）
+    // 動的 eval() / 外部モジュール import を明示的に無効化
     engine.disable_symbol("eval");
+    engine.disable_symbol("import");
+    // Rhai の lang_core パッケージは std 環境で std::thread::sleep を呼ぶ sleep(INT) / sleep(FLOAT) を
+    // 自動登録するため、両オーバーロードを即エラーで上書きしてスレッドブロック DoS を完全に封じる
+    engine.register_fn("sleep", |_sec: rhai::INT| -> Result<(), Box<EvalAltResult>> {
+        Err("sleep() はセキュリティ保護のため禁止されています".into())
+    });
+    engine.register_fn("sleep", |_sec: rhai::FLOAT| -> Result<(), Box<EvalAltResult>> {
+        Err("sleep() はセキュリティ保護のため禁止されています".into())
+    });
 
-    // サンドボックス実行上限（無限ループ・メモリ枯渇を完全防御）
+    // サンドボックス実行上限（無限ループ・メモリ枯渇・CPU占有を完全防御）
     engine.set_max_operations(MAX_OPERATIONS);
+    engine.set_max_variables(MAX_VARIABLES);
+    engine.set_max_functions(MAX_FUNCTIONS);
     engine.set_max_call_levels(MAX_CALL_LEVELS);
     engine.set_max_expr_depths(MAX_EXPR_DEPTH, MAX_FUNC_EXPR_DEPTH);
     engine.set_max_string_size(MAX_STRING_SIZE);
     engine.set_max_array_size(MAX_ARRAY_SIZE);
     engine.set_max_map_size(MAX_MAP_SIZE);
+    engine.on_progress(|ops| {
+        if ops > MAX_OPERATIONS {
+            return Some(Dynamic::from("too_many_ops"));
+        }
+        if ops % 256 == 0 {
+            let timed_out = with_active_ctx(|ctx| ctx.started_at.elapsed() > MAX_SCRIPT_WALL_TIME)
+                .unwrap_or(false);
+            if timed_out {
+                return Some(Dynamic::from("wall_timeout"));
+            }
+        }
+        None
+    });
 
     // print() / debug() を実行ログビューアへ流す
     engine.on_print(|text| {
@@ -329,12 +381,23 @@ fn build_sandboxed_engine() -> Engine {
                 );
                 return;
             }
-            let est_size = rhai::serde::from_dynamic::<serde_json::Value>(&value)
+            let json_bytes = match rhai::serde::from_dynamic::<serde_json::Value>(&value)
                 .ok()
                 .and_then(|v| serde_json::to_vec(&v).ok())
-                .map(|b| b.len())
-                .unwrap_or_else(|| value.to_string().len());
-            if est_size > MAX_STATE_VALUE_BYTES {
+            {
+                Some(b) => b,
+                None => {
+                    ctx.push_log(
+                        "warn",
+                        format!(
+                            "状態ストアに保存できない型（関数ポインタ等）のため '{}' を拒否しました",
+                            k
+                        ),
+                    );
+                    return;
+                }
+            };
+            if json_bytes.len() > MAX_STATE_VALUE_BYTES {
                 ctx.push_log(
                     "warn",
                     format!(
@@ -434,14 +497,19 @@ fn build_sandboxed_engine() -> Engine {
     });
 
     engine.register_fn("notify", |message: ImmutableString| {
-        let msg = message.trim().to_string();
-        if msg.is_empty() {
+        let raw = message.trim();
+        if raw.is_empty() {
             return;
         }
         with_active_ctx(|ctx| {
+            let prefixed = if raw.starts_with("[MOD") {
+                raw.to_string()
+            } else {
+                format!("[MOD:{}] {}", ctx.mod_id, raw)
+            };
             ctx.push_action(ModScriptAction::Notify {
                 level: "info".to_string(),
-                message: msg,
+                message: prefixed,
             });
         });
     });
@@ -449,8 +517,8 @@ fn build_sandboxed_engine() -> Engine {
     engine.register_fn(
         "notify",
         |level: ImmutableString, message: ImmutableString| {
-            let msg = message.trim().to_string();
-            if msg.is_empty() {
+            let raw = message.trim();
+            if raw.is_empty() {
                 return;
             }
             let lv = match level.trim().to_ascii_lowercase().as_str() {
@@ -460,9 +528,14 @@ fn build_sandboxed_engine() -> Engine {
                 _ => "info",
             };
             with_active_ctx(|ctx| {
+                let prefixed = if raw.starts_with("[MOD") {
+                    raw.to_string()
+                } else {
+                    format!("[MOD:{}] {}", ctx.mod_id, raw)
+                };
                 ctx.push_action(ModScriptAction::Notify {
                     level: lv.to_string(),
-                    message: msg,
+                    message: prefixed,
                 });
             });
         },
@@ -835,6 +908,33 @@ impl ModScriptRuntime {
                         continue;
                     }
                 };
+                // 読み込み前にサイズ上限を検証して巨大ファイルによる OOM を防止
+                match fs::metadata(&canon_script) {
+                    Ok(meta) if meta.len() > MAX_SCRIPT_SOURCE_BYTES as u64 => {
+                        self.append_log(ModScriptLogEntry {
+                            timestamp_ms: Utc::now().timestamp_millis(),
+                            mod_id: m.id.clone(),
+                            script_id: def.script_id.clone(),
+                            level: "error".to_string(),
+                            message: format!(
+                                "スクリプトサイズ上限（{} KB）を超えています",
+                                MAX_SCRIPT_SOURCE_BYTES / 1024
+                            ),
+                        });
+                        continue;
+                    }
+                    Err(e) => {
+                        self.append_log(ModScriptLogEntry {
+                            timestamp_ms: Utc::now().timestamp_millis(),
+                            mod_id: m.id.clone(),
+                            script_id: def.script_id.clone(),
+                            level: "error".to_string(),
+                            message: format!("スクリプト情報の取得に失敗しました: {}", e),
+                        });
+                        continue;
+                    }
+                    _ => {}
+                }
                 let source = match fs::read_to_string(&canon_script) {
                     Ok(s) => s,
                     Err(e) => {
@@ -914,8 +1014,9 @@ impl ModScriptRuntime {
         let guard = ActiveContextGuard::enter(active_ctx);
 
         let mut scope = Scope::new();
-        let call_res: Result<Dynamic, Box<EvalAltResult>> =
-            self.engine.call_fn(&mut scope, &ast, fn_name, (ctx_map,));
+        let panic_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.engine.call_fn::<Dynamic>(&mut scope, &ast, fn_name, (ctx_map,))
+        }));
 
         let finished = guard.take();
         let mut actions = Vec::new();
@@ -927,23 +1028,50 @@ impl ModScriptRuntime {
             actions = done.actions;
         }
 
-        if let Err(err) = call_res {
-            let msg = match err.as_ref() {
-                EvalAltResult::ErrorTooManyOperations(_) => {
-                    format!(
-                        "{}() が最大ステップ上限（{}）を超えたため安全のため強制停止しました（無限ループを確認してください）",
-                        fn_name, MAX_OPERATIONS
-                    )
-                }
-                other => format!("{}() 実行エラー: {}", fn_name, other),
-            };
-            self.append_log(ModScriptLogEntry {
-                timestamp_ms: Utc::now().timestamp_millis(),
-                mod_id,
-                script_id,
-                level: "error".to_string(),
-                message: msg,
-            });
+        match panic_res {
+            Ok(Ok(_)) => {}
+            Ok(Err(err)) => {
+                let msg = match err.as_ref() {
+                    EvalAltResult::ErrorTooManyOperations(_) => {
+                        format!(
+                            "{}() が最大ステップ上限（{}）を超えたため安全のため強制停止しました（無限ループを確認してください）",
+                            fn_name, MAX_OPERATIONS
+                        )
+                    }
+                    EvalAltResult::ErrorTerminated(reason, _) => {
+                        let reason_str = reason.to_string();
+                        if reason_str == "wall_timeout" {
+                            format!(
+                                "{}() の実行時間が上限（{}ms）を超えたため安全のため強制停止しました",
+                                fn_name,
+                                MAX_SCRIPT_WALL_TIME.as_millis()
+                            )
+                        } else {
+                            format!(
+                                "{}() が最大ステップ上限（{}）を超えたため安全のため強制停止しました",
+                                fn_name, MAX_OPERATIONS
+                            )
+                        }
+                    }
+                    other => format!("{}() 実行エラー: {}", fn_name, other),
+                };
+                self.append_log(ModScriptLogEntry {
+                    timestamp_ms: Utc::now().timestamp_millis(),
+                    mod_id,
+                    script_id,
+                    level: "error".to_string(),
+                    message: msg,
+                });
+            }
+            Err(_) => {
+                self.append_log(ModScriptLogEntry {
+                    timestamp_ms: Utc::now().timestamp_millis(),
+                    mod_id,
+                    script_id,
+                    level: "error".to_string(),
+                    message: format!("{}() 実行中に予期しない内部例外が発生したため中断しました", fn_name),
+                });
+            }
         }
 
         actions
@@ -1362,5 +1490,71 @@ mod tests {
             }
             other => panic!("期待しないアクション: {:?}", other),
         }
+    }
+
+    #[test]
+    fn test_rhai_sandbox_blocks_import_sleep_fnptr_and_prefixes_notify() {
+        // import と eval がコンパイル段階で拒否されること
+        assert!(
+            validate_rhai_syntax(r#"import "secret" as s; fn on_comment(ctx) {}"#).is_err(),
+            "import は no_module + disable_symbol により拒否されること"
+        );
+        assert!(
+            validate_rhai_syntax(r#"fn on_comment(ctx) { eval("1+1"); }"#).is_err(),
+            "eval() はコンパイル段階で拒否されること"
+        );
+
+        // sleep(INT) / sleep(FLOAT) / メソッド形式 5000.sleep() のすべてがブロックせず即エラーになること
+        for src in [
+            r#"fn on_comment(ctx) { sleep(5000); }"#,
+            r#"fn on_comment(ctx) { sleep(5000.0); }"#,
+            r#"fn on_comment(ctx) { 5000.sleep(); }"#,
+        ] {
+            let (_tmp_sleep, mut rt_sleep) = setup_runtime_with_script(src);
+            let t0 = Instant::now();
+            let sleep_actions = rt_sleep.dispatch_comment(&make_comment("hi"), 0, false);
+            assert!(sleep_actions.is_empty());
+            assert!(
+                t0.elapsed() < Duration::from_secs(1),
+                "sleep() がスレッドをブロックしてはならない: {}",
+                src
+            );
+            assert!(
+                rt_sleep
+                    .list_logs(10)
+                    .iter()
+                    .any(|l| l.level == "error" && l.message.contains("禁止")),
+                "sleep() 呼び出しが禁止エラーとして拒否されること: {:?}",
+                rt_sleep.list_logs(10)
+            );
+        }
+
+        // FnPtr の state_set が拒否され、notify には [MOD:<id>] プレフィックスが付与されること
+        let script = r#"
+            fn on_comment(ctx) {
+                state_set("bad_fn", Fn("on_comment"));
+                notify("warn", "テスト通知");
+            }
+        "#;
+        let (_tmp, mut rt) = setup_runtime_with_script(script);
+        let actions = rt.dispatch_comment(&make_comment("hello"), 0, false);
+        assert_eq!(actions.len(), 1);
+        match &actions[0] {
+            ModScriptAction::Notify { level, message } => {
+                assert_eq!(level, "warn");
+                assert!(
+                    message.starts_with("[MOD:combo-test] "),
+                    "MOD 通知に識別プレフィックスが付与されること: {}",
+                    message
+                );
+            }
+            other => panic!("期待しないアクション: {:?}", other),
+        }
+        let logs = rt.list_logs(10);
+        assert!(
+            logs.iter().any(|l| l.message.contains("保存できない型")),
+            "FnPtr 保存が拒否ログとして記録されること: {:?}",
+            logs
+        );
     }
 }

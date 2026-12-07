@@ -81,9 +81,11 @@ class _AutomationScreenState extends State<AutomationScreen> {
 
   void _copyUrl(String url, String label) {
     Clipboard.setData(ClipboardData(text: url));
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('$label 用トリガー URL をコピーしました')),
-    );
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(content: Text('$label 用トリガー URL をコピーしました')),
+      );
   }
 
   String _triggerLabel(ObsTriggerType t) {

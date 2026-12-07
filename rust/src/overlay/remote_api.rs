@@ -1,17 +1,22 @@
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
+use std::str::FromStr;
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::time::Instant;
 
 use axum::body::{Body, Bytes};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, Path, Query, Request, State};
+use axum::http::header::HeaderValue;
+use axum::http::uri::Authority;
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::middleware::Next;
 use axum::response::{Html, IntoResponse, Response};
 use axum::Json;
-use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use tokio::sync::watch;
 
 use crate::media;
 use crate::models::{
@@ -20,14 +25,74 @@ use crate::models::{
     MediaReactionConfig, MediaReactionRule, MediaTriggerType, PlatformKind, PollConfig,
     PollOption, QueueEntryStatus, UserLotteryRequest, WordCounterConfig,
 };
-use crate::overlay::OverlaySharedState;
+use crate::overlay::{
+    OverlaySharedState, MAX_WS_FRAME_BYTES, WS_HEARTBEAT_INTERVAL, WS_IDLE_TIMEOUT,
+    WS_SEND_TIMEOUT,
+};
 use crate::remote;
 use crate::state::get_runtime;
 use crate::updater;
 
 const REMOTE_HTML: &str = include_str!("remote.html");
+const REMOTE_PAGE_CSP: &str = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data:; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
 
-/// 接続元 IP が許可対象（ループバックまたは許可されたプライベート LAN）かをロックフリーで検証するミドルウェア
+/// DNS Rebinding 防止のため `Host` ヘッダを厳格検証する（外部ドメインを全面拒否）
+pub(crate) fn is_allowed_host_header(
+    headers: &HeaderMap,
+    allow_lan: bool,
+    bound_port: u16,
+) -> bool {
+    let mut hosts = headers.get_all(header::HOST).iter();
+    let Some(first) = hosts.next() else {
+        return false;
+    };
+    // 複数の Host ヘッダは HTTP Request Smuggling / 検証回避の温床となるため拒否
+    if hosts.next().is_some() {
+        return false;
+    }
+    let Ok(raw) = first.to_str() else {
+        return false;
+    };
+    let Some((host, port_opt)) = parse_host_authority(raw) else {
+        return false;
+    };
+    if bound_port > 0 {
+        if let Some(p) = port_opt {
+            if p != bound_port {
+                return false;
+            }
+        }
+    }
+    if host == "localhost" || host == "127.0.0.1" || host == "::1" {
+        return true;
+    }
+    if allow_lan {
+        if let Ok(ip) = host.parse::<IpAddr>() {
+            return remote::is_ip_allowed(ip, true);
+        }
+    }
+    false
+}
+
+fn parse_host_authority(raw: &str) -> Option<(String, Option<u16>)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains('@') || trimmed.contains('/') || trimmed.contains('\\')
+    {
+        return None;
+    }
+    let auth = Authority::from_str(trimmed).ok()?;
+    let host = auth
+        .host()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
+    if host.is_empty() {
+        return None;
+    }
+    Some((host, auth.port_u16()))
+}
+
+/// 接続元 IP 検証・DNS Rebinding 防止（Host 検証）・共通セキュリティヘッダ付与を行うミドルウェア
 pub async fn ip_access_guard(
     State(state): State<Arc<OverlaySharedState>>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
@@ -38,13 +103,63 @@ pub async fn ip_access_guard(
     if !remote::is_ip_allowed(addr.ip(), allow_lan) {
         return Response::builder()
             .status(StatusCode::FORBIDDEN)
-            .header("content-type", "text/plain; charset=utf-8")
+            .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+            .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+            .header(header::REFERRER_POLICY, "no-referrer")
             .body(Body::from(
                 "403 Forbidden: この端末からのアクセスは許可されていません。Stosup の設定画面でローカルネットワーク接続を許可してください。",
             ))
             .unwrap();
     }
-    next.run(req).await
+    let bound_port = state.bound_port.load(Ordering::Relaxed);
+    if !is_allowed_host_header(req.headers(), allow_lan, bound_port) {
+        return Response::builder()
+            .status(StatusCode::FORBIDDEN)
+            .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+            .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+            .header(header::REFERRER_POLICY, "no-referrer")
+            .body(Body::from(
+                "403 Forbidden: 許可されていない Host ヘッダからのアクセスを拒否しました。",
+            ))
+            .unwrap();
+    }
+    let is_overlay_page = req.uri().path().starts_with("/overlay/");
+    let mut resp = next.run(req).await;
+    let headers = resp.headers_mut();
+    headers
+        .entry(header::X_CONTENT_TYPE_OPTIONS)
+        .or_insert_with(|| HeaderValue::from_static("nosniff"));
+    headers
+        .entry(header::REFERRER_POLICY)
+        .or_insert_with(|| HeaderValue::from_static("no-referrer"));
+    // 個別 CSP を持たない応答（JSON API / エラー等）は文書として開かれても不透明オリジンに隔離し、
+    // MOD スクリプトが window.open / iframe 経由で CSP の無い同一オリジン文書を踏み台にする回避を防ぐ
+    headers
+        .entry(header::CONTENT_SECURITY_POLICY)
+        .or_insert_with(|| {
+            HeaderValue::from_static("default-src 'none'; frame-ancestors 'none'; sandbox")
+        });
+    // オーバーレイ以外（/remote 等）は COOP でオープナー参照を切断し、
+    // オーバーレイ内 MOD からポップアップした /remote をスクリプト操作されることを防ぐ
+    if !is_overlay_page {
+        headers
+            .entry("cross-origin-opener-policy")
+            .or_insert_with(|| HeaderValue::from_static("same-origin"));
+    }
+    resp
+}
+
+/// `Referer` がオーバーレイ / MOD ページ（MOD スクリプト実行環境）を指すか判定する
+pub(crate) fn is_overlay_or_mod_referer(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::REFERER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| url::Url::parse(s.trim()).ok())
+        .map(|u| {
+            let p = u.path();
+            p.starts_with("/overlay/") || p.starts_with("/mods/")
+        })
+        .unwrap_or(false)
 }
 
 /// Web リモコン UI ページ (/remote)
@@ -55,6 +170,11 @@ pub async fn remote_page_handler(
     if !cfg.remote_control_enabled {
         return (
             StatusCode::FORBIDDEN,
+            [
+                (header::CACHE_CONTROL, "no-store"),
+                (header::X_FRAME_OPTIONS, "DENY"),
+                (header::CONTENT_SECURITY_POLICY, REMOTE_PAGE_CSP),
+            ],
             Html(
                 "<!DOCTYPE html><html lang='ja'><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>Stosup ポケットスイッチャー無効</title></head>\
                  <body style='font-family:sans-serif;background:#18181b;color:#f4f4f5;display:flex;align-items:center;justify-content:center;min-height:100vh;padding:24px;text-align:center'>\
@@ -62,7 +182,15 @@ pub async fn remote_page_handler(
             ),
         );
     }
-    (StatusCode::OK, Html(REMOTE_HTML))
+    (
+        StatusCode::OK,
+        [
+            (header::CACHE_CONTROL, "no-store"),
+            (header::X_FRAME_OPTIONS, "DENY"),
+            (header::CONTENT_SECURITY_POLICY, REMOTE_PAGE_CSP),
+        ],
+        Html(REMOTE_HTML),
+    )
 }
 
 /// タイミング攻撃を防ぐための定数時間文字列比較
@@ -80,23 +208,21 @@ pub(crate) fn constant_time_eq(a: &str, b: &str) -> bool {
 }
 
 fn parse_host_header(raw: &str) -> Option<(String, u16)> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let parsed = url::Url::parse(&format!("http://{}", trimmed)).ok()?;
-    let host = parsed.host_str()?.to_ascii_lowercase();
-    let port = parsed.port_or_known_default().unwrap_or(80);
-    Some((host, port))
+    let (host, port_opt) = parse_host_authority(raw)?;
+    Some((host, port_opt.unwrap_or(80)))
 }
 
 fn parse_url_origin(raw: &str) -> Option<(String, u16)> {
     let parsed = url::Url::parse(raw.trim()).ok()?;
-    match parsed.scheme() {
-        "http" | "https" => {}
-        _ => return None,
+    // ローカルサーバーは HTTP のみ稼働するため、HTTPS オリジンからのクロススキーム要求も拒否
+    if parsed.scheme() != "http" {
+        return None;
     }
-    let host = parsed.host_str()?.to_ascii_lowercase();
+    let host = parsed
+        .host_str()?
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
     let port = parsed.port_or_known_default()?;
     Some((host, port))
 }
@@ -161,16 +287,120 @@ pub(crate) fn is_cross_site_browser_request(headers: &HeaderMap, check_referer: 
     false
 }
 
-/// オーバーレイ／MOD ページからの `/api/trigger/*` 呼び出しを拒否するための Referer 判定
-fn is_overlay_or_mod_referer(headers: &HeaderMap) -> bool {
-    let Some(ref_raw) = headers.get(header::REFERER).and_then(|v| v.to_str().ok()) else {
-        return false;
-    };
-    let Ok(parsed) = url::Url::parse(ref_raw.trim()) else {
-        return false;
-    };
-    let path = parsed.path();
-    path.starts_with("/overlay/") || path.starts_with("/mods/")
+/// オーバーレイ／MOD ページやブラウザ内部の自動取得（`fetch`/`<img>`/`<iframe>`）からの
+/// `/api/trigger/*` 権限昇格呼び出しを遮断する判定。
+/// Stream Deck / Loupedeck / curl 等の非ブラウザクライアントは Fetch Metadata を送らないため透過許可。
+pub(crate) fn is_blocked_browser_trigger(headers: &HeaderMap) -> bool {
+    // 1. /overlay/* や /mods/* からの Referer は即遮断
+    if is_overlay_or_mod_referer(headers) {
+        return true;
+    }
+
+    // 2. Fetch Metadata による埋め込みサブリソース (`<img>`/`<script>`/`<iframe>` 等) からの発火を遮断
+    let sfd = headers
+        .get("sec-fetch-dest")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    if matches!(
+        sfd.as_str(),
+        "image" | "script" | "style" | "iframe" | "embed" | "object" | "audio" | "video" | "font"
+    ) {
+        return true;
+    }
+
+    // 3. 同一オリジンのブラウザスクリプト（悪意ある MOD が `referrerPolicy: 'no-referrer'` や
+    //    `history.replaceState` で Referer を消去・偽装して `fetch` した場合）を遮断する。
+    //    ※ Stosup 自身の Web リモコンは `/api/remote/action` を使用し `/api/trigger/*` を呼ばないため、
+    //       ブラウザの `fetch`/`XHR` (`sec-fetch-mode` が navigate 以外) で `/api/trigger/*` を呼ぶ正当経路は存在しない。
+    let sfs = headers
+        .get("sec-fetch-site")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let sfm = headers
+        .get("sec-fetch-mode")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    if !sfs.is_empty() && sfm != "navigate" {
+        // ブラウザ上のスクリプトからのサブリクエスト（fetch / XHR / sendBeacon 等）を遮断
+        return true;
+    }
+    if sfm == "navigate" && sfs == "same-origin" {
+        // 同一オリジンページ（MOD / オーバーレイ等）からの遷移リンククリックによる自動発火も遮断
+        // （ユーザー自身が URL バーやブックマークから開いた場合は Sec-Fetch-Site: none になる）
+        return true;
+    }
+
+    false
+}
+
+fn parse_pin_from_query_str(query_str: Option<&str>) -> Option<String> {
+    let qs = query_str?;
+    for pair in qs.split('&') {
+        let mut it = pair.splitn(2, '=');
+        let k = it.next()?;
+        if k == "pin" {
+            let v = it.next().unwrap_or("");
+            return Some(percent_decode_utf8(v).trim().to_string());
+        }
+    }
+    None
+}
+
+/// `/api/remote/verify` に対する事前ガード（ボディパース前にクロスサイト・無効化・レートリミットを遮断）
+pub async fn verify_pin_pre_guard(
+    State(state): State<Arc<OverlaySharedState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    req: Request,
+    next: Next,
+) -> Response {
+    if is_cross_site_browser_request(req.headers(), false) {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "ok": false, "error": "外部サイトからのクロスオリジン要求は許可されていません" })),
+        )
+            .into_response();
+    }
+    let cfg = state.remote_config.read().await.clone();
+    if !cfg.remote_control_enabled {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "ok": false, "error": "ポケットスイッチャー操作が無効です" })),
+        )
+            .into_response();
+    }
+    if cfg.require_pin {
+        if let Some(wait_secs) = state.check_pin_rate_limit(addr.ip()) {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(json!({
+                    "ok": false,
+                    "error": format!("PIN の試行回数が上限を超えました。{} 秒後に再試行してください。", wait_secs)
+                })),
+            )
+                .into_response();
+        }
+    }
+    next.run(req).await
+}
+
+/// ボディ展開（最大 64 MiB）より前に認証を完了させるリモート API 共通ミドルウェア
+pub async fn remote_auth_guard(
+    State(state): State<Arc<OverlaySharedState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let mut query_map = HashMap::new();
+    if let Some(pin) = parse_pin_from_query_str(req.uri().query()) {
+        query_map.insert("pin".to_string(), pin);
+    }
+    if let Err(resp) = check_remote_auth(&state, addr.ip(), req.headers(), &query_map).await {
+        return resp.into_response();
+    }
+    next.run(req).await
 }
 
 /// CSS インジェクションを防ぐため、色指定を `#RGB` / `#RRGGBB` / `#RRGGBBAA` のみに正規化する
@@ -249,7 +479,14 @@ pub async fn verify_pin_handler(
             })),
         );
     }
-    if constant_time_eq(body.pin.trim(), cfg.pin_code.trim()) {
+    let expected_pin = cfg.pin_code.trim();
+    if expected_pin.is_empty() {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({ "ok": false, "error": "アクセス PIN が未設定のため認証できません" })),
+        );
+    }
+    if constant_time_eq(body.pin.trim(), expected_pin) {
         state.clear_pin_failures(ip);
         return (StatusCode::OK, Json(json!({ "ok": true })));
     }
@@ -280,6 +517,13 @@ async fn check_remote_auth(
             Json(json!({ "ok": false, "error": "外部サイトからのクロスオリジン要求は許可されていません" })),
         ));
     }
+    // 多層防御: オーバーレイ / MOD ページからのリモート操作要求を拒否（主防御はオーバーレイ CSP）
+    if is_overlay_or_mod_referer(headers) {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({ "ok": false, "error": "オーバーレイ / MOD ページからのリモート操作は許可されていません" })),
+        ));
+    }
     let cfg = state.remote_config.read().await.clone();
     if !cfg.remote_control_enabled {
         return Err((
@@ -299,13 +543,20 @@ async fn check_remote_auth(
             })),
         ));
     }
+    let expected_pin = cfg.pin_code.trim();
+    if expected_pin.is_empty() {
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({ "ok": false, "error": "アクセス PIN が未設定のため認証できません" })),
+        ));
+    }
     let provided = headers
         .get("x-stosup-pin")
         .and_then(|v| v.to_str().ok())
         .map(|s| s.trim().to_string())
         .or_else(|| query.get("pin").map(|s| s.trim().to_string()))
         .unwrap_or_default();
-    if constant_time_eq(&provided, cfg.pin_code.trim()) {
+    if constant_time_eq(&provided, expected_pin) {
         state.clear_pin_failures(ip);
         Ok(())
     } else {
@@ -326,15 +577,10 @@ async fn check_remote_auth(
 }
 
 /// 現在の Stosup 全体状態スナップショットを返す (/api/remote/state)
+/// ※認証は `remote_auth_guard` ミドルウェアで事前に検証済み
 pub async fn remote_state_handler(
-    State(state): State<Arc<OverlaySharedState>>,
-    ConnectInfo(addr): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
+    State(_state): State<Arc<OverlaySharedState>>,
 ) -> impl IntoResponse {
-    if let Err(resp) = check_remote_auth(&state, addr.ip(), &headers, &query).await {
-        return resp;
-    }
     let runtime = match get_runtime() {
         Ok(r) => r,
         Err(e) => {
@@ -415,16 +661,12 @@ fn percent_decode_utf8(input: &str) -> String {
 }
 
 /// Web リモコンから画像・動画・効果音素材をアップロードする (/api/remote/upload_media)
+/// ※認証は `remote_auth_guard` ミドルウェアでボディ展開前に検証済み
 pub async fn upload_media_handler(
-    State(state): State<Arc<OverlaySharedState>>,
-    ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
     body: Bytes,
 ) -> impl IntoResponse {
-    if let Err(resp) = check_remote_auth(&state, addr.ip(), &headers, &query).await {
-        return resp;
-    }
     let runtime = match get_runtime() {
         Ok(r) => r,
         Err(e) => {
@@ -634,16 +876,10 @@ fn build_quick_media_preset(key: &str) -> MediaReactionRule {
 }
 
 /// Web リモコンからの各種操作コマンドを実行する (/api/remote/action)
+/// ※認証は `remote_auth_guard` ミドルウェアでボディ展開前に検証済み
 pub async fn remote_action_handler(
-    State(state): State<Arc<OverlaySharedState>>,
-    ConnectInfo(addr): ConnectInfo<SocketAddr>,
-    headers: HeaderMap,
-    Query(query): Query<HashMap<String, String>>,
     Json(body): Json<Value>,
 ) -> impl IntoResponse {
-    if let Err(resp) = check_remote_auth(&state, addr.ip(), &headers, &query).await {
-        return resp;
-    }
     let runtime = match get_runtime() {
         Ok(r) => r,
         Err(e) => {
@@ -1371,32 +1607,67 @@ pub async fn remote_ws_handler(
     State(state): State<Arc<OverlaySharedState>>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
+    server_shutdown_rx: watch::Receiver<bool>,
 ) -> Response {
+    if *server_shutdown_rx.borrow() {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Server is shutting down",
+        )
+            .into_response();
+    }
     if let Err((status, body)) = check_remote_auth(&state, addr.ip(), &headers, &query).await {
         return (status, body).into_response();
     }
-    ws.on_upgrade(move |socket| handle_remote_socket(socket, state))
+    let Ok(conn_permit) = Arc::clone(&state.remote_ws_semaphore).try_acquire_owned() else {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({ "ok": false, "error": "Web リモコンの同時接続数が上限に達しました" })),
+        )
+            .into_response();
+    };
+    ws.max_message_size(MAX_WS_FRAME_BYTES)
+        .max_frame_size(MAX_WS_FRAME_BYTES)
+        .on_upgrade(move |socket| async move {
+            let _permit = conn_permit;
+            handle_remote_socket(socket, state, server_shutdown_rx).await;
+        })
 }
 
-async fn handle_remote_socket(socket: WebSocket, state: Arc<OverlaySharedState>) {
+async fn send_remote_ws_with_timeout(socket: &mut WebSocket, msg: Message) -> bool {
+    matches!(
+        tokio::time::timeout(WS_SEND_TIMEOUT, socket.send(msg)).await,
+        Ok(Ok(()))
+    )
+}
+
+async fn handle_remote_socket(
+    mut socket: WebSocket,
+    state: Arc<OverlaySharedState>,
+    mut server_shutdown_rx: watch::Receiver<bool>,
+) {
     let runtime = match get_runtime() {
         Ok(r) => r,
         Err(_) => return,
     };
-    let (mut sender, mut receiver) = socket.split();
     let mut rx = runtime.event_tx.subscribe();
     let mut auth_rx = state.remote_auth_gen.subscribe();
     // 接続直後の現在世代を記録し、以降の PIN 変更・無効化・LAN 設定変更を検知したら即時切断する
     let _ = auth_rx.borrow_and_update();
 
-    // 単一タスクの select! ループで残留タスクを防止しつつ、バースト時の Lagged でも切断しない
+    let mut heartbeat = tokio::time::interval(WS_HEARTBEAT_INTERVAL);
+    heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    heartbeat.tick().await;
+    let mut last_client_activity = Instant::now();
+
+    // 送信タイムアウト・ハートビート・認証変更・サーバー停止を単一 select! で完全監視
     loop {
         tokio::select! {
             recv = rx.recv() => {
                 match recv {
                     Ok(ev) => {
                         if let Ok(json) = serde_json::to_string(&ev) {
-                            if sender.send(Message::Text(json.into())).await.is_err() {
+                            if !send_remote_ws_with_timeout(&mut socket, Message::Text(json.into())).await {
                                 break;
                             }
                         }
@@ -1405,17 +1676,40 @@ async fn handle_remote_socket(socket: WebSocket, state: Arc<OverlaySharedState>)
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
             }
-            ws_msg = receiver.next() => {
+            ws_msg = socket.recv() => {
                 match ws_msg {
                     Some(Ok(Message::Close(_))) | None => break,
                     Some(Err(_)) => break,
-                    Some(Ok(_)) => {}
+                    Some(Ok(Message::Ping(payload))) => {
+                        last_client_activity = Instant::now();
+                        if !send_remote_ws_with_timeout(&mut socket, Message::Pong(payload)).await {
+                            break;
+                        }
+                    }
+                    Some(Ok(Message::Pong(_))) | Some(Ok(Message::Text(_))) | Some(Ok(Message::Binary(_))) => {
+                        last_client_activity = Instant::now();
+                    }
+                }
+            }
+            _ = heartbeat.tick() => {
+                if last_client_activity.elapsed() > WS_IDLE_TIMEOUT {
+                    let _ = send_remote_ws_with_timeout(&mut socket, Message::Close(None)).await;
+                    break;
+                }
+                if !send_remote_ws_with_timeout(&mut socket, Message::Ping(Vec::new().into())).await {
+                    break;
                 }
             }
             auth_changed = auth_rx.changed() => {
                 let _ = auth_changed;
-                let _ = sender.send(Message::Close(None)).await;
+                let _ = send_remote_ws_with_timeout(&mut socket, Message::Close(None)).await;
                 break;
+            }
+            shutdown_changed = server_shutdown_rx.changed() => {
+                if shutdown_changed.is_err() || *server_shutdown_rx.borrow() {
+                    let _ = send_remote_ws_with_timeout(&mut socket, Message::Close(None)).await;
+                    break;
+                }
             }
         }
     }
@@ -1434,15 +1728,15 @@ pub async fn stream_deck_trigger_handler(
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    // 外部サイト経由の CSRF やオーバーレイ／MOD ページからの自動発火を遮断（Stream Deck ネイティブクライアントは透過許可）
-    if is_cross_site_browser_request(&headers, true) || is_overlay_or_mod_referer(&headers) {
+    // 外部サイト経由の CSRF やオーバーレイ／MOD ページ・ブラウザサブリクエストからの自動発火を遮断
+    if is_cross_site_browser_request(&headers, true) || is_blocked_browser_trigger(&headers) {
         return (
             StatusCode::FORBIDDEN,
-            Json(json!({ "ok": false, "error": "ブラウザの外部サイトやオーバーレイページからのトリガー実行は許可されていません" })),
+            Json(json!({ "ok": false, "error": "ブラウザの外部サイトやオーバーレイ／MOD ページからのトリガー実行は許可されていません" })),
         );
     }
-    // 同一 PC（127.0.0.1 / ::1）からの Stream Deck 呼び出しは直接許可。LAN 端末からは PIN 認証を要求
-    if !addr.ip().is_loopback() {
+    // 同一 PC（127.0.0.1 / ::1 / ::ffff:127.0.0.1）からの Stream Deck 呼び出しは直接許可。LAN 端末からは PIN 認証を要求
+    if !remote::is_loopback_ip(addr.ip()) {
         if let Err(err) = check_remote_auth(&state, addr.ip(), &headers, &query).await {
             return err;
         }
@@ -1548,6 +1842,50 @@ mod tests {
     use super::*;
     use axum::http::HeaderValue;
 
+    #[tokio::test]
+    async fn test_remote_auth_rejects_overlay_or_mod_referer() {
+        let cfg = crate::models::RemoteAccessConfig {
+            require_pin: false,
+            ..Default::default()
+        };
+        let state = OverlaySharedState::new(
+            std::path::PathBuf::from("."),
+            std::path::PathBuf::from("."),
+            Vec::new(),
+            cfg,
+            crate::models::OverlayConfig::default(),
+            Vec::new(),
+            crate::models::FirstTimeCounterState::default(),
+            true,
+            Vec::new(),
+            true,
+            crate::models::PollState::default(),
+            true,
+            crate::models::QueueState::default(),
+            true,
+            MediaReactionConfig::default(),
+            true,
+            true,
+        );
+        let ip: IpAddr = "127.0.0.1".parse().unwrap();
+        let empty = HashMap::new();
+
+        let mut ok_headers = HeaderMap::new();
+        ok_headers.insert(header::HOST, HeaderValue::from_static("127.0.0.1:18765"));
+        ok_headers.insert(header::REFERER, HeaderValue::from_static("http://127.0.0.1:18765/remote"));
+        assert!(check_remote_auth(&state, ip, &ok_headers, &empty).await.is_ok());
+
+        for r in [
+            "http://127.0.0.1:18765/overlay/media",
+            "http://127.0.0.1:18765/overlay/mod/evil/hud",
+            "http://127.0.0.1:18765/mods/evil/page.html",
+        ] {
+            let mut h = ok_headers.clone();
+            h.insert(header::REFERER, HeaderValue::from_str(r).unwrap());
+            let err = check_remote_auth(&state, ip, &h, &empty).await.unwrap_err();
+            assert_eq!(err.0, StatusCode::FORBIDDEN);
+        }
+    }
     #[test]
     fn test_constant_time_eq_and_hex_color_sanitize() {
         assert!(constant_time_eq("123456", "123456"));
@@ -1604,6 +1942,64 @@ mod tests {
             header::REFERER,
             HeaderValue::from_static("http://127.0.0.1:18765/overlay/mod/foo/bar"),
         );
-        assert!(is_overlay_or_mod_referer(&mod_ref));
+        assert!(is_blocked_browser_trigger(&mod_ref));
+    }
+
+    #[test]
+    fn test_dns_rebinding_host_header_and_mod_trigger_blocking() {
+        // 正常なローカル Host
+        let mut h_local = HeaderMap::new();
+        h_local.insert(header::HOST, HeaderValue::from_static("127.0.0.1:18765"));
+        assert!(is_allowed_host_header(&h_local, false, 18765));
+
+        let mut h_localhost = HeaderMap::new();
+        h_localhost.insert(header::HOST, HeaderValue::from_static("localhost:18765"));
+        assert!(is_allowed_host_header(&h_localhost, false, 18765));
+
+        let mut h_v6 = HeaderMap::new();
+        h_v6.insert(header::HOST, HeaderValue::from_static("[::1]:18765"));
+        assert!(is_allowed_host_header(&h_v6, false, 18765));
+
+        // LAN 公開 ON 時は LAN IP を許可、OFF 時は拒否
+        let mut h_lan = HeaderMap::new();
+        h_lan.insert(header::HOST, HeaderValue::from_static("192.168.1.50:18765"));
+        assert!(!is_allowed_host_header(&h_lan, false, 18765));
+        assert!(is_allowed_host_header(&h_lan, true, 18765));
+
+        // DNS Rebinding ドメインやポート不一致・複数 Host は全面拒否
+        let mut h_rebind = HeaderMap::new();
+        h_rebind.insert(header::HOST, HeaderValue::from_static("rebind.attacker.example:18765"));
+        assert!(!is_allowed_host_header(&h_rebind, true, 18765));
+
+        let mut h_wrong_port = HeaderMap::new();
+        h_wrong_port.insert(header::HOST, HeaderValue::from_static("127.0.0.1:9999"));
+        assert!(!is_allowed_host_header(&h_wrong_port, false, 18765));
+
+        let mut h_multi = HeaderMap::new();
+        h_multi.append(header::HOST, HeaderValue::from_static("127.0.0.1:18765"));
+        h_multi.append(header::HOST, HeaderValue::from_static("evil.example:18765"));
+        assert!(!is_allowed_host_header(&h_multi, true, 18765));
+
+        // Stream Deck（ブラウザヘッダなし）はトリガー許可
+        let mut sd = HeaderMap::new();
+        sd.insert(header::HOST, HeaderValue::from_static("127.0.0.1:18765"));
+        assert!(!is_blocked_browser_trigger(&sd));
+
+        // MOD から Referer 消し (no-referrer) の fetch による /api/trigger 呼び出しは遮断
+        let mut mod_fetch = HeaderMap::new();
+        mod_fetch.insert(header::HOST, HeaderValue::from_static("127.0.0.1:18765"));
+        mod_fetch.insert("sec-fetch-mode", HeaderValue::from_static("cors"));
+        mod_fetch.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
+        assert!(is_blocked_browser_trigger(&mod_fetch));
+
+        // MOD からの <img> サブリクエストや同一オリジン遷移も遮断
+        let mut mod_img = HeaderMap::new();
+        mod_img.insert("sec-fetch-dest", HeaderValue::from_static("image"));
+        assert!(is_blocked_browser_trigger(&mod_img));
+
+        let mut mod_nav = HeaderMap::new();
+        mod_nav.insert("sec-fetch-mode", HeaderValue::from_static("navigate"));
+        mod_nav.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
+        assert!(is_blocked_browser_trigger(&mod_nav));
     }
 }

@@ -2279,3 +2279,47 @@ impl AppEvent {
         e
     }
 }
+
+/// オーバーレイサーバーのリアルタイム接続統計（OBS 本番 / プレビュー別）
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct OverlayClientStats {
+    pub server_running: bool,
+    pub port: u16,
+    pub production_clients: u32,
+    pub preview_clients: u32,
+    pub ws_lagged_count: u64,
+    pub ws_send_timeout_count: u64,
+    pub ws_idle_timeout_count: u64,
+    pub config_update_count: u64,
+}
+
+/// アプリ全体の UI 使い勝手設定（ウィンドウ記憶・サイドバー折りたたみ・文字サイズ等）
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UiPreferences {
+    #[serde(default = "default_true")]
+    pub remember_window_bounds: bool,
+    #[serde(default)]
+    pub sidebar_collapsed: bool,
+    #[serde(default = "default_comment_font_scale")]
+    pub comment_font_scale: String,
+    #[serde(default)]
+    pub quick_start_dismissed: bool,
+    #[serde(default)]
+    pub overlay_live_sync: bool,
+}
+
+fn default_comment_font_scale() -> String {
+    "md".to_string()
+}
+
+impl Default for UiPreferences {
+    fn default() -> Self {
+        Self {
+            remember_window_bounds: true,
+            sidebar_collapsed: false,
+            comment_font_scale: default_comment_font_scale(),
+            quick_start_dismissed: false,
+            overlay_live_sync: false,
+        }
+    }
+}

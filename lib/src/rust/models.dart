@@ -2400,6 +2400,54 @@ class OnAirReportDto {
           topUsers == other.topUsers;
 }
 
+/// オーバーレイサーバーのリアルタイム接続統計（OBS 本番 / プレビュー別）
+class OverlayClientStats {
+  final bool serverRunning;
+  final int port;
+  final int productionClients;
+  final int previewClients;
+  final BigInt wsLaggedCount;
+  final BigInt wsSendTimeoutCount;
+  final BigInt wsIdleTimeoutCount;
+  final BigInt configUpdateCount;
+
+  const OverlayClientStats({
+    required this.serverRunning,
+    required this.port,
+    required this.productionClients,
+    required this.previewClients,
+    required this.wsLaggedCount,
+    required this.wsSendTimeoutCount,
+    required this.wsIdleTimeoutCount,
+    required this.configUpdateCount,
+  });
+
+  @override
+  int get hashCode =>
+      serverRunning.hashCode ^
+      port.hashCode ^
+      productionClients.hashCode ^
+      previewClients.hashCode ^
+      wsLaggedCount.hashCode ^
+      wsSendTimeoutCount.hashCode ^
+      wsIdleTimeoutCount.hashCode ^
+      configUpdateCount.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is OverlayClientStats &&
+          runtimeType == other.runtimeType &&
+          serverRunning == other.serverRunning &&
+          port == other.port &&
+          productionClients == other.productionClients &&
+          previewClients == other.previewClients &&
+          wsLaggedCount == other.wsLaggedCount &&
+          wsSendTimeoutCount == other.wsSendTimeoutCount &&
+          wsIdleTimeoutCount == other.wsIdleTimeoutCount &&
+          configUpdateCount == other.configUpdateCount;
+}
+
 /// OBS ブラウザソースオーバーレイの設定 ＆ 各機能デザインプリセット・背景色・カスタムCSS
 class OverlayConfig {
   final int port;
@@ -2410,16 +2458,16 @@ class OverlayConfig {
   final String defaultBubbleBg;
   final String defaultTextColor;
 
-  /// コメント表示オーバーレイのデザインプリセット ("default" | "minimal" | "pop" | "neon" | "japanese")
+  /// コメント表示オーバーレイのデザインプリセット ("broadcast" | "editorial" | "tactical" | "variety" | "cinema" | "edge_glow" | "mod:{mod_id}:{theme_id}")
   final String commentsTheme;
 
-  /// 抽選結果オーバーレイのデザインプリセット ("default" | "festive" | "minimal" | "neon" | "cute")
+  /// 抽選結果オーバーレイのデザインプリセット ("broadcast" | "editorial" | "tactical" | "variety" | "cinema" | "edge_glow" | "mod:{mod_id}:{theme_id}")
   final String lotteryTheme;
 
-  /// ワードカウンターオーバーレイのデザインプリセット ("default" | "compact" | "scoreboard" | "neon" | "pastel")
+  /// ワードカウンターオーバーレイのデザインプリセット ("broadcast" | "editorial" | "tactical" | "variety" | "cinema" | "edge_glow" | "mod:{mod_id}:{theme_id}")
   final String counterTheme;
 
-  /// 初見カウンターオーバーレイのデザインプリセット ("default" | "compact" | "scoreboard" | "neon" | "pastel")
+  /// 初見カウンターオーバーレイのデザインプリセット ("broadcast" | "editorial" | "tactical" | "variety" | "cinema" | "edge_glow" | "mod:{mod_id}:{theme_id}")
   final String firstTimeTheme;
 
   /// スパチャ・メンバーオーバーレイのデザインプリセット
@@ -3162,7 +3210,7 @@ class ReleaseNotesInfo {
 
 /// ローカルネットワーク（LAN）接続・Web リモコン設定
 class RemoteAccessConfig {
-  /// ローカルネットワーク内の他端末からの接続を許可するか（デフォルト: ON / 外部IPは常時ブロック＋PIN保護）
+  /// ローカルネットワーク内の他端末からの接続を許可するか（デフォルト: OFF / 同一端末 127.0.0.1 のみ許可）
   final bool allowLanAccess;
 
   /// Web リモコン操作画面 (/remote および操作 API) を有効にするか（デフォルト: ON）
@@ -3552,6 +3600,42 @@ class StreamSessionSummary {
           uniqueUsers == other.uniqueUsers &&
           firstTimeUsers == other.firstTimeUsers &&
           monetizationCount == other.monetizationCount;
+}
+
+/// アプリ全体の UI 使い勝手設定（ウィンドウ記憶・サイドバー折りたたみ・文字サイズ等）
+class UiPreferences {
+  final bool rememberWindowBounds;
+  final bool sidebarCollapsed;
+  final String commentFontScale;
+  final bool quickStartDismissed;
+  final bool overlayLiveSync;
+
+  const UiPreferences({
+    required this.rememberWindowBounds,
+    required this.sidebarCollapsed,
+    required this.commentFontScale,
+    required this.quickStartDismissed,
+    required this.overlayLiveSync,
+  });
+
+  @override
+  int get hashCode =>
+      rememberWindowBounds.hashCode ^
+      sidebarCollapsed.hashCode ^
+      commentFontScale.hashCode ^
+      quickStartDismissed.hashCode ^
+      overlayLiveSync.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UiPreferences &&
+          runtimeType == other.runtimeType &&
+          rememberWindowBounds == other.rememberWindowBounds &&
+          sidebarCollapsed == other.sidebarCollapsed &&
+          commentFontScale == other.commentFontScale &&
+          quickStartDismissed == other.quickStartDismissed &&
+          overlayLiveSync == other.overlayLiveSync;
 }
 
 /// アップデートダウンロード進捗

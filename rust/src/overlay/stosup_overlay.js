@@ -43,13 +43,24 @@
   const _loadedThemeScripts = new Map();
   let _scriptLoadChain = Promise.resolve();
 
-  function _findModTheme(fullThemeId) {
+  function _encodeRelPath(rel) {
+    return String(rel || '')
+      .split('/')
+      .filter((s) => s.length > 0)
+      .map((s) => encodeURIComponent(s))
+      .join('/');
+  }
+
+  function _findModTheme(fullThemeId, overlayKey) {
     if (!fullThemeId || !fullThemeId.startsWith('mod:')) return null;
     for (const mod of _modsList) {
       if (!mod || !mod.enabled || mod.load_error) continue;
       const themes = Array.isArray(mod.overlay_themes) ? mod.overlay_themes : [];
       for (const th of themes) {
         if (th && th.full_theme_id === fullThemeId) {
+          if (overlayKey && Array.isArray(th.targets) && th.targets.length > 0 && !th.targets.includes(overlayKey)) {
+            continue;
+          }
           return { mod, theme: th };
         }
       }
@@ -161,7 +172,7 @@
       return;
     }
 
-    const found = _findModTheme(id);
+    const found = _findModTheme(id, overlayKey);
     if (!found) {
       if (_modsList.length === 0) {
         _fetchRuntimeModsAndReapply(overlayKey, id);
@@ -205,7 +216,7 @@
 
     // CSS を <style id="stosup-visual-css"> の直前に差し込むことで、
     // MOD テーマの上から Stosup の GUI ビジュアルスタイル＆カスタム CSS で微調整できる
-    const cssHref = `/mods/${encodeURIComponent(mod.id)}/${theme.css}?v=${_modsRevision}`;
+    const cssHref = `/mods/${encodeURIComponent(mod.id)}/${_encodeRelPath(theme.css)}?v=${_modsRevision}`;
     const link = document.createElement('link');
     link.id = 'stosup-mod-theme-css';
     link.rel = 'stylesheet';
@@ -218,7 +229,7 @@
     }
 
     if (theme.script) {
-      const scriptUrl = `/mods/${encodeURIComponent(mod.id)}/${theme.script}?v=${_modsRevision}`;
+      const scriptUrl = `/mods/${encodeURIComponent(mod.id)}/${_encodeRelPath(theme.script)}?v=${_modsRevision}`;
       _ensureModSdkLoaded().then(() => {
         if (_activeModThemeKey !== id) return;
         return _loadScriptOnce(scriptUrl, mod.id, theme.theme_id).then(() => {
@@ -254,9 +265,40 @@
 
   function safeHexColor(raw) {
     const v = String(raw || '').trim();
-    if (/^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$/.test(v)) return v;
+    if (/^#[0-9a-fA-F]{3}$/.test(v) || /^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$/.test(v)) return v;
     if (/^[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$/.test(v)) return '#' + v;
     return '';
+  }
+
+  function safeCssColor(raw, fallback) {
+    const h = safeHexColor(raw);
+    if (h) return h;
+    const v = String(raw || '').trim();
+    if (/^rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}(?:\s*,\s*(?:0|1|0?\.\d+))?\s*\)$/i.test(v)) {
+      return v;
+    }
+    return fallback || '';
+  }
+
+  function sanitizeImageUrl(raw) {
+    const u = String(raw || '').trim();
+    if (!u || u.length > 2048) return '';
+    if (u.startsWith('https://')) return u;
+    if (u.startsWith('data:image/svg+xml;utf8,<svg ') && !/<script|on[a-z]+\s*=|javascript:/i.test(u)) {
+      return u;
+    }
+    return '';
+  }
+
+  function applyAvatarImg(img, rawUrl, userName) {
+    if (!img) return;
+    img.referrerPolicy = 'no-referrer';
+    const safe = sanitizeImageUrl(rawUrl);
+    img.onerror = () => {
+      img.onerror = null;
+      img.src = fallbackAvatar(userName);
+    };
+    img.src = safe || fallbackAvatar(userName);
   }
 
   function hexToRgba(hex, opacityPercent) {
@@ -643,14 +685,11 @@
     for (const run of runs) {
       if (!run) continue;
       if (run.kind === 'Emoji' && run.emoji_url) {
-        const url = String(run.emoji_url);
-        const safeUrl =
-          url.startsWith('https://') ||
-          url.startsWith('http://') ||
-          url.startsWith('data:image/svg+xml');
-        if (safeUrl) {
+        const url = sanitizeImageUrl(run.emoji_url);
+        if (url) {
           const img = document.createElement('img');
           img.className = 'stosup-emoji';
+          img.referrerPolicy = 'no-referrer';
           img.src = url;
           img.alt = run.alt || run.text || '';
           img.title = run.alt || run.text || '';
@@ -660,6 +699,7 @@
           img.style.margin = '0 2px';
           img.style.display = 'inline-block';
           img.onerror = () => {
+            img.onerror = null;
             const span = document.createElement('span');
             span.textContent = run.text || run.alt || '';
             img.replaceWith(span);
@@ -900,6 +940,9 @@
     normalizeTheme,
     resolveBg,
     safeHexColor,
+    safeCssColor,
+    sanitizeImageUrl,
+    applyAvatarImg,
     applyFont,
     applyOverlayVisualStyle,
     applyCustomCss,

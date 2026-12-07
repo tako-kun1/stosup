@@ -597,3 +597,38 @@ Future<List<ModScriptLogEntry>> listModScriptLogs({required int limit}) =>
 
 Future<void> clearModScriptLogs() =>
     RustLib.instance.api.crateApiClearModScriptLogs();
+
+Future<OverlayClientStats> getOverlayClientStats() =>
+    RustLib.instance.api.crateApiGetOverlayClientStats();
+
+Future<UiPreferences> getUiPreferences() =>
+    RustLib.instance.api.crateApiGetUiPreferences();
+
+Future<UiPreferences> saveUiPreferences({required UiPreferences prefs}) =>
+    RustLib.instance.api.crateApiSaveUiPreferences(prefs: prefs);
+
+/// 開発者専用公開鍵で暗号化された詳細トラブルシュート診断レポートを生成する
+Future<String> generateEncryptedDiagnosticReport({
+  required String clientMetaJson,
+}) => RustLib.instance.api.crateApiGenerateEncryptedDiagnosticReport(
+  clientMetaJson: clientMetaJson,
+);
+
+/// 生成済み診断レポートを OS 保存ダイアログで .txt ファイルへ保存する
+Future<String?> saveDiagnosticReportWithDialog({required String reportText}) =>
+    RustLib.instance.api.crateApiSaveDiagnosticReportWithDialog(
+      reportText: reportText,
+    );
+
+/// オーバーレイスタイル JSON を保存ダイアログで書き出す
+Future<String?> exportOverlayStyleJsonWithDialog({
+  required String defaultName,
+  required String jsonContent,
+}) => RustLib.instance.api.crateApiExportOverlayStyleJsonWithDialog(
+  defaultName: defaultName,
+  jsonContent: jsonContent,
+);
+
+/// OS ファイル選択ダイアログからオーバーレイスタイル JSON を読み込む（最大 2MB）
+Future<String?> importOverlayStyleJsonWithDialog() =>
+    RustLib.instance.api.crateApiImportOverlayStyleJsonWithDialog();

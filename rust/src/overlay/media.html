@@ -373,8 +373,25 @@
     return sprite;
   }
 
+  function isSafeLocalAssetUrl(raw) {
+    const u = String(raw || '').trim();
+    if (!u || u.length > 2048) return false;
+    if (!(u.startsWith('/media/') || u.startsWith('/mods/'))) return false;
+    if (u.startsWith('//') || u.includes('..') || u.includes('\\') || /[\x00-\x1f]/.test(u)) return false;
+    return true;
+  }
+
+  function encodeRelPath(rel) {
+    return String(rel || '')
+      .replace(/^\/+/, '')
+      .split('/')
+      .filter((s) => s.length > 0 && s !== '.' && s !== '..')
+      .map((s) => encodeURIComponent(s))
+      .join('/');
+  }
+
   function loadSpriteImage(url) {
-    if (!url) return Promise.resolve(null);
+    if (!isSafeLocalAssetUrl(url)) return Promise.resolve(null);
     if (imageSpriteCache.has(url)) {
       return Promise.resolve(imageSpriteCache.get(url));
     }
@@ -485,7 +502,7 @@
   }
 
   function playAudioFile(url, ruleVol) {
-    if (!url) return;
+    if (!isSafeLocalAssetUrl(url)) return;
     const vol = Math.max(0, Math.min(1, ((ruleVol ?? 80) / 100) * ((mediaConfig.master_volume ?? 80) / 100)));
     if (vol <= 0) return;
 
@@ -1005,9 +1022,17 @@
   }
 
   // ==================== DOM 固定表示・テロップ管理 ====================
+  const MAX_QUEUE_LENGTH = 64;
   let queueList = [];
   let isQueuePlaying = false;
   let activeSlots = [];
+
+  function enqueueTrigger(trigger) {
+    if (queueList.length >= MAX_QUEUE_LENGTH) {
+      queueList.shift();
+    }
+    queueList.push(trigger);
+  }
 
   function posClass(pos) {
     switch (pos) {
@@ -1114,15 +1139,18 @@
     const handle = { stopNow: () => finish(true) };
     activeSlots.push(handle);
 
-    if (trigger.sound_url) {
-      playAudioFile(trigger.sound_url, trigger.sound_volume);
+    const safeMediaUrl = isSafeLocalAssetUrl(trigger.media_url) ? trigger.media_url : '';
+    const safeSoundUrl = isSafeLocalAssetUrl(trigger.sound_url) ? trigger.sound_url : '';
+
+    if (safeSoundUrl) {
+      playAudioFile(safeSoundUrl, trigger.sound_volume);
     }
 
-    if (trigger.media_url && trigger.media_kind === 'Video') {
+    if (safeMediaUrl && trigger.media_kind === 'Video') {
       const v = document.createElement('video');
       videoEl = v;
       v.className = 'media-el';
-      v.src = trigger.media_url;
+      v.src = safeMediaUrl;
       v.preload = 'auto';
       v.playsInline = true;
       v.autoplay = true;
@@ -1142,15 +1170,15 @@
       }
       const maxDur = trigger.duration_ms > 0 ? trigger.duration_ms : 60000;
       timerId = setTimeout(() => finish(false), maxDur);
-    } else if (trigger.media_url && trigger.media_kind === 'Audio') {
-      playAudioFile(trigger.media_url, trigger.volume);
+    } else if (safeMediaUrl && trigger.media_kind === 'Audio') {
+      playAudioFile(safeMediaUrl, trigger.volume);
       const dur = trigger.duration_ms > 0 ? trigger.duration_ms : 3000;
       timerId = setTimeout(() => finish(false), dur);
-    } else if (trigger.media_url) {
+    } else if (safeMediaUrl) {
       const img = document.createElement('img');
       img.className = 'media-el';
       img.decoding = 'async';
-      img.src = trigger.media_url;
+      img.src = safeMediaUrl;
       img.onerror = () => finish(true);
       frame.appendChild(img);
       const dur = trigger.duration_ms > 0 ? trigger.duration_ms : 4000;
@@ -1172,10 +1200,10 @@
   }
 
   async function playParticleEffect(trigger) {
-    if (trigger.sound_url) {
+    if (isSafeLocalAssetUrl(trigger.sound_url)) {
       playAudioFile(trigger.sound_url, trigger.sound_volume);
     }
-    const imgSprite = trigger.media_url && trigger.media_kind === 'Image'
+    const imgSprite = isSafeLocalAssetUrl(trigger.media_url) && trigger.media_kind === 'Image'
       ? await loadSpriteImage(trigger.media_url)
       : null;
 
@@ -1258,7 +1286,7 @@
     // CSS がある場合は差し替え/追加
     if (effect.css) {
       const cssId = `stosup-mod-fx-css-${mod.id}-${effect.effect_id}`;
-      const href = `${base}${effect.css}?v=${rev}`;
+      const href = `${base}${encodeRelPath(effect.css)}?v=${rev}`;
       let link = document.getElementById(cssId);
       if (!link) {
         link = document.createElement('link');
@@ -1271,7 +1299,7 @@
       }
     }
 
-    const scriptBase = `${base}${effect.entry}`;
+    const scriptBase = `${base}${encodeRelPath(effect.entry)}`;
     const scriptUrl = `${scriptBase}?v=${rev}`;
     if (loadedModEffectScripts.has(scriptUrl)) {
       return loadedModEffectScripts.get(scriptUrl);
@@ -1395,7 +1423,7 @@
         name: mod.name,
         version: mod.version,
         baseUrl,
-        assetUrl: (rel) => `${baseUrl}${String(rel || '').replace(/^\/+/, '')}`,
+        assetUrl: (rel) => `${baseUrl}${encodeRelPath(rel)}`,
       },
       audio: {
         play: (url, vol) => playAudioFile(url, vol),
@@ -1471,7 +1499,7 @@
 
     if (isMod) {
       if (mode === 'Queue') {
-        queueList.push(trigger);
+        enqueueTrigger(trigger);
         pumpQueue();
       } else {
         const maxC = Math.max(1, mediaConfig.max_concurrent || 8);
@@ -1495,7 +1523,7 @@
       }
       playFixedOne(trigger, null);
     } else {
-      queueList.push(trigger);
+      enqueueTrigger(trigger);
       pumpQueue();
     }
   }
