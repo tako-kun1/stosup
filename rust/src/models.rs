@@ -2039,6 +2039,15 @@ pub struct InstalledMod {
     pub overlay_themes: Vec<ModOverlayThemeDef>,
     pub custom_overlays: Vec<ModCustomOverlayDef>,
     pub logic_scripts: Vec<ModLogicScriptDef>,
+    /// `mod.json` で外部ネットワーク通信（HTTPS / WSS）の許可を明示宣言しているか（既定: false）
+    #[serde(default)]
+    pub allow_external_network: bool,
+    /// 静的セキュリティ検査で検出された権限・機能タグ
+    #[serde(default)]
+    pub capabilities: Vec<String>,
+    /// 静的セキュリティ検査で検出された注意・警告メッセージ一覧
+    #[serde(default)]
+    pub security_warnings: Vec<String>,
 }
 
 /// リアルタイムイベント種別

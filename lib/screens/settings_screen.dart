@@ -904,6 +904,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         label: const Text('利用規約を表示'),
                       ),
                       OutlinedButton.icon(
+                        onPressed: () {
+                          showLicensePage(
+                            context: context,
+                            applicationName: 'Stosup',
+                            applicationVersion: 'v${ctrl.appVersion}',
+                            applicationLegalese:
+                                'Copyright (c) 2026 tako-kun1. All rights reserved.\n'
+                                '同梱のサードパーティ OSS（Flutter / Dart / Rust クレート等）のライセンス表記一覧です。',
+                          );
+                        },
+                        icon: const Icon(Icons.library_books_outlined, size: 17),
+                        label: const Text('オープンソースライセンス'),
+                      ),
+                      OutlinedButton.icon(
                         onPressed: () => ctrl
                             .openUrl('https://github.com/tako-kun1/stosup'),
                         icon: const Icon(Icons.open_in_new, size: 17),

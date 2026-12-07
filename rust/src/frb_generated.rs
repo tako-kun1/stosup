@@ -6204,6 +6204,9 @@ impl SseDecode for crate::models::InstalledMod {
             <Vec<crate::models::ModCustomOverlayDef>>::sse_decode(deserializer);
         let mut var_logicScripts =
             <Vec<crate::models::ModLogicScriptDef>>::sse_decode(deserializer);
+        let mut var_allowExternalNetwork = <bool>::sse_decode(deserializer);
+        let mut var_capabilities = <Vec<String>>::sse_decode(deserializer);
+        let mut var_securityWarnings = <Vec<String>>::sse_decode(deserializer);
         return crate::models::InstalledMod {
             id: var_id,
             name: var_name,
@@ -6222,6 +6225,9 @@ impl SseDecode for crate::models::InstalledMod {
             overlay_themes: var_overlayThemes,
             custom_overlays: var_customOverlays,
             logic_scripts: var_logicScripts,
+            allow_external_network: var_allowExternalNetwork,
+            capabilities: var_capabilities,
+            security_warnings: var_securityWarnings,
         };
     }
 }
@@ -9381,6 +9387,9 @@ impl flutter_rust_bridge::IntoDart for crate::models::InstalledMod {
             self.overlay_themes.into_into_dart().into_dart(),
             self.custom_overlays.into_into_dart().into_dart(),
             self.logic_scripts.into_into_dart().into_dart(),
+            self.allow_external_network.into_into_dart().into_dart(),
+            self.capabilities.into_into_dart().into_dart(),
+            self.security_warnings.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -11494,6 +11503,9 @@ impl SseEncode for crate::models::InstalledMod {
         <Vec<crate::models::ModOverlayThemeDef>>::sse_encode(self.overlay_themes, serializer);
         <Vec<crate::models::ModCustomOverlayDef>>::sse_encode(self.custom_overlays, serializer);
         <Vec<crate::models::ModLogicScriptDef>>::sse_encode(self.logic_scripts, serializer);
+        <bool>::sse_encode(self.allow_external_network, serializer);
+        <Vec<String>>::sse_encode(self.capabilities, serializer);
+        <Vec<String>>::sse_encode(self.security_warnings, serializer);
     }
 }
 

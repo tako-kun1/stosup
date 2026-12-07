@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -25,6 +26,21 @@ import 'widgets/update_dialog.dart';
 
 Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
+  // 同梱サードパーティ OSS ライセンス一覧（Rust クレート・NOTICE・ライセンス全文）を
+  // Flutter の LicenseRegistry へ遅延登録し、設定画面から一覧閲覧できるようにする
+  LicenseRegistry.addLicense(() async* {
+    try {
+      final text = await rootBundle.loadString('THIRD_PARTY_LICENSES.txt');
+      if (text.trim().isNotEmpty) {
+        yield LicenseEntryWithLineBreaks(
+          const ['Stosup Third-Party Rust & Native Components'],
+          text,
+        );
+      }
+    } catch (_) {
+      // アセット未同梱のテスト環境等では無視
+    }
+  });
   final afterUpdate = args.contains('--after-update');
 
   // ウィンドウ初回表示 (Win32 Show) より前にテーマ設定と利用規約判定を完了させ、

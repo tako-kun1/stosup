@@ -1029,6 +1029,15 @@ class InstalledMod {
   final List<ModCustomOverlayDef> customOverlays;
   final List<ModLogicScriptDef> logicScripts;
 
+  /// `mod.json` で外部ネットワーク通信（HTTPS / WSS）の許可を明示宣言しているか（既定: false）
+  final bool allowExternalNetwork;
+
+  /// 静的セキュリティ検査で検出された権限・機能タグ
+  final List<String> capabilities;
+
+  /// 静的セキュリティ検査で検出された注意・警告メッセージ一覧
+  final List<String> securityWarnings;
+
   const InstalledMod({
     required this.id,
     required this.name,
@@ -1047,6 +1056,9 @@ class InstalledMod {
     required this.overlayThemes,
     required this.customOverlays,
     required this.logicScripts,
+    required this.allowExternalNetwork,
+    required this.capabilities,
+    required this.securityWarnings,
   });
 
   @override
@@ -1067,7 +1079,10 @@ class InstalledMod {
       reactionEffects.hashCode ^
       overlayThemes.hashCode ^
       customOverlays.hashCode ^
-      logicScripts.hashCode;
+      logicScripts.hashCode ^
+      allowExternalNetwork.hashCode ^
+      capabilities.hashCode ^
+      securityWarnings.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -1090,7 +1105,10 @@ class InstalledMod {
           reactionEffects == other.reactionEffects &&
           overlayThemes == other.overlayThemes &&
           customOverlays == other.customOverlays &&
-          logicScripts == other.logicScripts;
+          logicScripts == other.logicScripts &&
+          allowExternalNetwork == other.allowExternalNetwork &&
+          capabilities == other.capabilities &&
+          securityWarnings == other.securityWarnings;
 }
 
 /// 利用規約（ライセンス）の取得・同意状態

@@ -1375,6 +1375,9 @@ void main() {
               events: ['comment', 'superchat'],
             ),
           ],
+          allowExternalNetwork: false,
+          capabilities: ['logic_script', 'overlay_dom'],
+          securityWarnings: [],
         ),
       ]
       ..modScriptLogs = const [

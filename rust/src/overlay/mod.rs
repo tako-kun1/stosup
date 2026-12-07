@@ -1480,110 +1480,110 @@ pub fn start_overlay_server(
             .route(
                 "/overlay/comments",
                 get(|st: State<Arc<OverlaySharedState>>, headers: HeaderMap| async move {
-                    serve_overlay_html(st, &headers, COMMENTS_HTML)
+                    serve_overlay_html(st, &headers, COMMENTS_HTML).await
                 }),
             )
             .route(
                 "/overlay/lottery",
                 get(|st: State<Arc<OverlaySharedState>>, headers: HeaderMap| async move {
-                    serve_overlay_html(st, &headers, LOTTERY_HTML)
+                    serve_overlay_html(st, &headers, LOTTERY_HTML).await
                 }),
             )
             .route(
                 "/overlay/counter",
                 get(|st: State<Arc<OverlaySharedState>>, headers: HeaderMap| async move {
-                    serve_overlay_html(st, &headers, COUNTER_HTML)
+                    serve_overlay_html(st, &headers, COUNTER_HTML).await
                 }),
             )
             .route(
                 "/overlay/first_time",
                 get(|st: State<Arc<OverlaySharedState>>, headers: HeaderMap| async move {
-                    serve_overlay_html(st, &headers, FIRST_TIME_HTML)
+                    serve_overlay_html(st, &headers, FIRST_TIME_HTML).await
                 }),
             )
             .route(
                 "/overlay/superchat",
                 get(|st: State<Arc<OverlaySharedState>>, headers: HeaderMap| async move {
-                    serve_overlay_html(st, &headers, SUPERCHAT_HTML)
+                    serve_overlay_html(st, &headers, SUPERCHAT_HTML).await
                 }),
             )
             .route(
                 "/overlay/poll",
                 get(|st: State<Arc<OverlaySharedState>>, headers: HeaderMap| async move {
-                    serve_overlay_html(st, &headers, POLL_HTML)
+                    serve_overlay_html(st, &headers, POLL_HTML).await
                 }),
             )
             .route(
                 "/overlay/pickup",
                 get(|st: State<Arc<OverlaySharedState>>, headers: HeaderMap| async move {
-                    serve_overlay_html(st, &headers, PICKUP_HTML)
+                    serve_overlay_html(st, &headers, PICKUP_HTML).await
                 }),
             )
             .route(
                 "/overlay/queue",
                 get(|st: State<Arc<OverlaySharedState>>, headers: HeaderMap| async move {
-                    serve_overlay_html(st, &headers, QUEUE_HTML)
+                    serve_overlay_html(st, &headers, QUEUE_HTML).await
                 }),
             )
             .route(
                 "/overlay/media",
                 get(|st: State<Arc<OverlaySharedState>>, headers: HeaderMap| async move {
-                    serve_overlay_html(st, &headers, MEDIA_HTML)
+                    serve_overlay_html(st, &headers, MEDIA_HTML).await
                 }),
             )
             // 本番データに一切影響しないプレビュー・テスト専用環境 (/overlay/preview/*)
             .route(
                 "/overlay/preview/comments",
                 get(|st: State<Arc<OverlaySharedState>>, headers: HeaderMap| async move {
-                    serve_overlay_html(st, &headers, COMMENTS_HTML)
+                    serve_overlay_html(st, &headers, COMMENTS_HTML).await
                 }),
             )
             .route(
                 "/overlay/preview/lottery",
                 get(|st: State<Arc<OverlaySharedState>>, headers: HeaderMap| async move {
-                    serve_overlay_html(st, &headers, LOTTERY_HTML)
+                    serve_overlay_html(st, &headers, LOTTERY_HTML).await
                 }),
             )
             .route(
                 "/overlay/preview/counter",
                 get(|st: State<Arc<OverlaySharedState>>, headers: HeaderMap| async move {
-                    serve_overlay_html(st, &headers, COUNTER_HTML)
+                    serve_overlay_html(st, &headers, COUNTER_HTML).await
                 }),
             )
             .route(
                 "/overlay/preview/first_time",
                 get(|st: State<Arc<OverlaySharedState>>, headers: HeaderMap| async move {
-                    serve_overlay_html(st, &headers, FIRST_TIME_HTML)
+                    serve_overlay_html(st, &headers, FIRST_TIME_HTML).await
                 }),
             )
             .route(
                 "/overlay/preview/superchat",
                 get(|st: State<Arc<OverlaySharedState>>, headers: HeaderMap| async move {
-                    serve_overlay_html(st, &headers, SUPERCHAT_HTML)
+                    serve_overlay_html(st, &headers, SUPERCHAT_HTML).await
                 }),
             )
             .route(
                 "/overlay/preview/poll",
                 get(|st: State<Arc<OverlaySharedState>>, headers: HeaderMap| async move {
-                    serve_overlay_html(st, &headers, POLL_HTML)
+                    serve_overlay_html(st, &headers, POLL_HTML).await
                 }),
             )
             .route(
                 "/overlay/preview/pickup",
                 get(|st: State<Arc<OverlaySharedState>>, headers: HeaderMap| async move {
-                    serve_overlay_html(st, &headers, PICKUP_HTML)
+                    serve_overlay_html(st, &headers, PICKUP_HTML).await
                 }),
             )
             .route(
                 "/overlay/preview/queue",
                 get(|st: State<Arc<OverlaySharedState>>, headers: HeaderMap| async move {
-                    serve_overlay_html(st, &headers, QUEUE_HTML)
+                    serve_overlay_html(st, &headers, QUEUE_HTML).await
                 }),
             )
             .route(
                 "/overlay/preview/media",
                 get(|st: State<Arc<OverlaySharedState>>, headers: HeaderMap| async move {
-                    serve_overlay_html(st, &headers, MEDIA_HTML)
+                    serve_overlay_html(st, &headers, MEDIA_HTML).await
                 }),
             )
             .route("/media/{file_name}", get(media_file_handler))
@@ -1696,9 +1696,14 @@ fn csp_safe_host(raw: &str) -> Option<String> {
 
 /// オーバーレイ / MOD ページ用 CSP を生成する。
 /// `connect-src` を自サーバーの `/ws`・`/api/mods/runtime`・`/mods/`・`/media/` にパス単位で限定し、
-/// 同一オリジンで動く MOD スクリプトから `/api/remote/*` や `/ws/remote` を呼び出す権限昇格
-/// （コメント投稿・OBS 操作・ユーザーメモ改ざん等）を遮断する。外部 HTTPS / WSS は MOD 互換のため許可。
-pub(crate) fn overlay_page_csp(headers: &HeaderMap, allow_base_self: bool) -> String {
+/// 同一オリジンで動く MOD スクリプトから `/api/remote/*` や `/ws/remote` を呼び出す権限昇格を遮断する。
+/// また、`allow_external_connect` が `false`（既定）の場合は外部 `https:` / `wss:` へのデータ送信も
+/// 既定遮断し、`mod.json` で明示宣言された有効 MOD が存在する場合のみ許可する。
+pub(crate) fn overlay_page_csp(
+    headers: &HeaderMap,
+    allow_base_self: bool,
+    allow_external_connect: bool,
+) -> String {
     let local = headers
         .get(header::HOST)
         .and_then(|v| v.to_str().ok())
@@ -1710,21 +1715,36 @@ pub(crate) fn overlay_page_csp(headers: &HeaderMap, allow_base_self: bool) -> St
         })
         // IPv6 リテラル等 CSP で表現できないホストは従来通り 'self'（サーバー側 Referer 検証で多層防御）
         .unwrap_or_else(|| "'self'".to_string());
+    let connect_ext = if allow_external_connect {
+        " https: wss:"
+    } else {
+        ""
+    };
     let base = if allow_base_self { "'self'" } else { "'none'" };
     format!(
         "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; \
          img-src 'self' https: data:; media-src 'self' data: blob:; font-src 'self' data:; \
-         connect-src {local} https: wss:; frame-src 'none'; child-src 'none'; worker-src 'none'; \
+         connect-src {local}{connect_ext}; frame-src 'none'; child-src 'none'; worker-src 'none'; \
          manifest-src 'none'; form-action 'none'; object-src 'none'; base-uri {base}; frame-ancestors 'none'"
     )
 }
 
-fn serve_overlay_html(
+async fn serve_overlay_html(
     State(state): State<Arc<OverlaySharedState>>,
     headers: &HeaderMap,
     html: &'static str,
 ) -> impl IntoResponse {
-    let csp = overlay_page_csp(headers, false);
+    // 有効な MOD が明示的に allow_external_network を宣言している場合のみ外部 connect-src を許可
+    let allow_external = {
+        let mods = state.installed_mods.read().await;
+        mods.iter().any(|m| {
+            m.enabled
+                && m.load_error.is_none()
+                && m.allow_external_network
+                && (!m.reaction_effects.is_empty() || !m.overlay_themes.is_empty())
+        })
+    };
+    let csp = overlay_page_csp(headers, false, allow_external);
     if !state.is_obs_overlay_enabled() {
         return (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -1878,7 +1898,7 @@ async fn mod_custom_overlay_handler(
             .unwrap();
     }
 
-    let entry_rel = {
+    let entry_info = {
         let mods = state.installed_mods.read().await;
         mods.iter()
             .find(|m| m.id == mod_id && m.enabled && m.load_error.is_none())
@@ -1886,11 +1906,11 @@ async fn mod_custom_overlay_handler(
                 m.custom_overlays
                     .iter()
                     .find(|o| o.overlay_id == overlay_id)
-                    .map(|o| o.entry.clone())
+                    .map(|o| (o.entry.clone(), m.allow_external_network))
             })
     };
 
-    let Some(entry_rel) = entry_rel else {
+    let Some((entry_rel, allow_external_network)) = entry_info else {
         return Response::builder()
             .status(StatusCode::NOT_FOUND)
             .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
@@ -1942,10 +1962,10 @@ async fn mod_custom_overlay_handler(
         .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
         .header(header::CACHE_CONTROL, NO_STORE_CACHE_CONTROL)
         .header(header::X_FRAME_OPTIONS, "DENY")
-        // MOD 独自 HTML にも connect-src パス限定 CSP を適用し /api/remote/* への権限昇格を遮断
+        // MOD 独自 HTML にも connect-src パス限定 CSP を適用（外部通信は allow_external_network 宣言時のみ許可）
         .header(
             header::CONTENT_SECURITY_POLICY,
-            overlay_page_csp(&headers, true),
+            overlay_page_csp(&headers, true, allow_external_network),
         )
         .body(Body::from(final_html))
         .unwrap()
@@ -2463,15 +2483,21 @@ mod tests {
     fn test_overlay_csp_blocks_remote_api_connect() {
         let mut h = HeaderMap::new();
         h.insert(header::HOST, "127.0.0.1:18765".parse().unwrap());
-        let csp = overlay_page_csp(&h, false);
-        assert!(csp.contains("connect-src ws://127.0.0.1:18765/ws http://127.0.0.1:18765/api/mods/runtime http://127.0.0.1:18765/mods/ http://127.0.0.1:18765/media/ https: wss:"));
+        // 既定（外部通信未宣言）ではローカル限定で https: wss: も含まない
+        let csp = overlay_page_csp(&h, false, false);
+        assert!(csp.contains("connect-src ws://127.0.0.1:18765/ws http://127.0.0.1:18765/api/mods/runtime http://127.0.0.1:18765/mods/ http://127.0.0.1:18765/media/;"));
         assert!(!csp.contains("connect-src 'self'"));
         assert!(!csp.contains(" ws: "));
+        assert!(!csp.contains("wss:"));
         assert!(csp.contains("frame-src 'none'"));
         assert!(csp.contains("worker-src 'none'"));
         assert!(csp.contains("form-action 'none'"));
         assert!(csp.contains("base-uri 'none'"));
-        assert!(overlay_page_csp(&h, true).contains("base-uri 'self'"));
+
+        // 明示宣言された MOD 向けのみ https: wss: を許可
+        let csp_ext = overlay_page_csp(&h, true, true);
+        assert!(csp_ext.contains("connect-src ws://127.0.0.1:18765/ws http://127.0.0.1:18765/api/mods/runtime http://127.0.0.1:18765/mods/ http://127.0.0.1:18765/media/ https: wss:;"));
+        assert!(csp_ext.contains("base-uri 'self'"));
 
         // CSP 注入を狙った不正 Host は採用しない
         assert_eq!(csp_safe_host("evil; script-src *"), None);

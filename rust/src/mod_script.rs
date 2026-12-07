@@ -1384,6 +1384,9 @@ mod tests {
                     "lottery".to_string(),
                 ],
             }],
+            allow_external_network: false,
+            capabilities: Vec::new(),
+            security_warnings: Vec::new(),
         }];
 
         let mut rt = ModScriptRuntime::new();

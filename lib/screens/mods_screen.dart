@@ -155,7 +155,7 @@ class _ModsScreenState extends State<ModsScreen> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               const Text(
-                'ユーザー作成 MOD（.smod / .zip）には JavaScript・CSS・画像・音声のほか、Stosup 本体のサンドボックス上で動く Rhai ロジックスクリプト（.rhai）が含まれる場合があります。',
+                'ユーザー作成 MOD（.smod / .zip）には JavaScript・CSS・画像・音声のほか、Stosup 本体のサンドボックス上で動く Rhai ロジックスクリプト（.rhai）が含まれる場合があります。導入・読み込み時には危険コード・禁止拡張子・シンボリックリンクの静的セキュリティ検査を自動実行します。',
                 style: TextStyle(fontSize: 13.5, height: 1.5),
               ),
               const SizedBox(height: 10),
@@ -735,6 +735,102 @@ class _ModsScreenState extends State<ModsScreen> {
                   ],
                 ),
               ),
+            ],
+
+            // セキュリティ検査結果 ＆ 権限バッジ（ロード成功時）
+            if (!hasError) ...[
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  if (mod.securityWarnings.isEmpty &&
+                      !mod.allowExternalNetwork)
+                    _SecurityChip(
+                      icon: Icons.verified_user_outlined,
+                      label: '静的検査クリア（外部通信なし）',
+                      color: p.success,
+                    ),
+                  if (mod.allowExternalNetwork)
+                    _SecurityChip(
+                      icon: Icons.public,
+                      label: '外部通信を許可（HTTPS/WSS）',
+                      color: p.warning,
+                    )
+                  else if (mod.capabilities.contains('external_network'))
+                    _SecurityChip(
+                      icon: Icons.public_off_outlined,
+                      label: '外部URL参照（CSP遮断）',
+                      color: p.warning,
+                    ),
+                  if (mod.capabilities.contains('obs_control'))
+                    _SecurityChip(
+                      icon: Icons.videocam_outlined,
+                      label: 'OBS 自動操作',
+                      color: p.warning,
+                    ),
+                  if (mod.capabilities.contains('dynamic_dom'))
+                    _SecurityChip(
+                      icon: Icons.code,
+                      label: '動的 HTML 書換え',
+                      color: p.warning,
+                    ),
+                  if (mod.capabilities.contains('logic_script'))
+                    _SecurityChip(
+                      icon: Icons.terminal,
+                      label: 'Rhai スクリプト',
+                      color: p.accent,
+                    ),
+                ],
+              ),
+              if (mod.securityWarnings.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: p.warning.withValues(alpha: 0.09),
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(
+                        color: p.warning.withValues(alpha: 0.4)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(Icons.warning_amber_rounded,
+                              size: 16, color: p.warning),
+                          const SizedBox(width: 6),
+                          Text(
+                            'セキュリティ確認事項（${mod.securityWarnings.length} 件）',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold,
+                              color: p.warning,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      ...mod.securityWarnings.map(
+                        (w) => Padding(
+                          padding: const EdgeInsets.only(top: 2),
+                          child: Text(
+                            '・ $w',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: p.textSecondary,
+                              height: 1.4,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
             ],
 
             // 1. リアクション独自演出
@@ -1324,6 +1420,45 @@ class _GuideMiniCard extends StatelessWidget {
           ),
           const SizedBox(height: 6),
           Text(desc, style: TextStyle(fontSize: 12, color: p.textSecondary)),
+        ],
+      ),
+    );
+  }
+}
+
+class _SecurityChip extends StatelessWidget {
+  const _SecurityChip({
+    required this.icon,
+    required this.label,
+    required this.color,
+  });
+
+  final IconData icon;
+  final String label;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(5),
+        border: Border.all(color: color.withValues(alpha: 0.35)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 13.5, color: color),
+          const SizedBox(width: 4),
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+              color: color,
+            ),
+          ),
         ],
       ),
     );

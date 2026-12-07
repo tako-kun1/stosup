@@ -5740,8 +5740,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   InstalledMod dco_decode_installed_mod(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 17)
-      throw Exception('unexpected arr length: expect 17 but see ${arr.length}');
+    if (arr.length != 20)
+      throw Exception('unexpected arr length: expect 20 but see ${arr.length}');
     return InstalledMod(
       id: dco_decode_String(arr[0]),
       name: dco_decode_String(arr[1]),
@@ -5760,6 +5760,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       overlayThemes: dco_decode_list_mod_overlay_theme_def(arr[14]),
       customOverlays: dco_decode_list_mod_custom_overlay_def(arr[15]),
       logicScripts: dco_decode_list_mod_logic_script_def(arr[16]),
+      allowExternalNetwork: dco_decode_bool(arr[17]),
+      capabilities: dco_decode_list_String(arr[18]),
+      securityWarnings: dco_decode_list_String(arr[19]),
     );
   }
 
@@ -8133,6 +8136,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       deserializer,
     );
     var var_logicScripts = sse_decode_list_mod_logic_script_def(deserializer);
+    var var_allowExternalNetwork = sse_decode_bool(deserializer);
+    var var_capabilities = sse_decode_list_String(deserializer);
+    var var_securityWarnings = sse_decode_list_String(deserializer);
     return InstalledMod(
       id: var_id,
       name: var_name,
@@ -8151,6 +8157,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       overlayThemes: var_overlayThemes,
       customOverlays: var_customOverlays,
       logicScripts: var_logicScripts,
+      allowExternalNetwork: var_allowExternalNetwork,
+      capabilities: var_capabilities,
+      securityWarnings: var_securityWarnings,
     );
   }
 
@@ -11154,6 +11163,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_list_mod_overlay_theme_def(self.overlayThemes, serializer);
     sse_encode_list_mod_custom_overlay_def(self.customOverlays, serializer);
     sse_encode_list_mod_logic_script_def(self.logicScripts, serializer);
+    sse_encode_bool(self.allowExternalNetwork, serializer);
+    sse_encode_list_String(self.capabilities, serializer);
+    sse_encode_list_String(self.securityWarnings, serializer);
   }
 
   @protected

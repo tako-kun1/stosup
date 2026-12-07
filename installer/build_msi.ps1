@@ -97,6 +97,12 @@ try {
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }
 
+    # Copy THIRD_PARTY_LICENSES.txt into build payload so it is installed alongside stosup.exe
+    $thirdPartyPath = Join-Path $repoRoot "THIRD_PARTY_LICENSES.txt"
+    if (Test-Path $thirdPartyPath) {
+        Copy-Item -Path $thirdPartyPath -Destination (Join-Path $buildDir "THIRD_PARTY_LICENSES.txt") -Force
+    }
+
     # Convert root License.md to Japanese RTF for MSI LicenseAgreementDlg
     $licenseMdPath = Join-Path $repoRoot "License.md"
     $licenseRtfPath = Join-Path $repoRoot "installer\license_ja.rtf"

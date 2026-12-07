@@ -1,10 +1,12 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File};
 use std::io::{BufWriter, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{anyhow, Context, Result};
 use chrono::Utc;
+use once_cell::sync::Lazy;
+use regex::Regex;
 use serde::Deserialize;
 use zip::ZipArchive;
 
@@ -134,6 +136,8 @@ struct RawModManifest {
     license: String,
     #[serde(default)]
     icon: String,
+    #[serde(default)]
+    allow_external_network: bool,
     #[serde(default)]
     reaction_effects: Vec<RawReactionEffect>,
     #[serde(default)]
@@ -472,6 +476,499 @@ fn normalize_hex_fallback(raw: &str, fallback: &str) -> String {
     }
 }
 
+const MAX_SECURITY_SCAN_TEXT_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_SECURITY_SCAN_DEPTH: usize = 16;
+
+#[derive(Debug, Default)]
+struct ModSecurityScanReport {
+    blocking_issues: Vec<String>,
+    warnings: Vec<String>,
+    capabilities: BTreeSet<String>,
+}
+
+impl ModSecurityScanReport {
+    fn add_capability(&mut self, cap: &str) {
+        self.capabilities.insert(cap.to_string());
+    }
+
+    fn push_warning_once(&mut self, msg: String) {
+        if !self.warnings.contains(&msg) {
+            self.warnings.push(msg);
+        }
+    }
+}
+
+static RE_JS_DANGEROUS_EVAL: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(
+        r#"(?x)
+        \beval\s*\(
+        | \bnew\s+Function\s*\(
+        | \bFunction\s*\(
+        | \[\s*['"`](?:eval|Function|constructor)['"`]\s*\]
+        | \.\s*constructor\s*\(\s*['"`]
+        "#,
+    )
+    .unwrap()
+});
+
+static RE_JS_STRING_TIMER: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r#"\b(?:setTimeout|setInterval)\s*\(\s*['"`]"#).unwrap()
+});
+
+static RE_STOSUP_PRIVILEGED_ENDPOINT: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?i)(?:/api/remote|/ws/remote|/api/trigger|stosup_remote_pin|x-stosup-pin)")
+        .unwrap()
+});
+
+static RE_BROWSER_SENSITIVE_STORAGE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(
+        r#"(?x)
+        \bdocument\s*\.\s*cookie\b
+        | \b(?:localStorage|sessionStorage)\b
+        | \[\s*['"`](?:cookie|localStorage|sessionStorage)['"`]\s*\]
+        "#,
+    )
+    .unwrap()
+});
+
+static RE_JS_DOM_INJECT_OR_POPUP: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(
+        r#"(?ix)
+        \b(?:document\s*\.\s*write(?:ln)?|window\s*\.\s*open)\s*\(
+        | \bcreateElement\s*\(\s*['"`](?:script|iframe|object|embed|base|meta)['"`]
+        | \bimport\s*\(
+        | \b(?:window\s*\.\s*)?(?:opener)\b
+        "#,
+    )
+    .unwrap()
+});
+
+static RE_JS_DYNAMIC_HTML: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"\b(?:innerHTML|outerHTML|insertAdjacentHTML)\b").unwrap()
+});
+
+static RE_HTML_FORBIDDEN_TAG: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(
+        r#"(?is)<(?:iframe|object|embed|applet)\b|<meta\b[^>]*http-equiv\s*=\s*['"]?refresh|<script\b[^>]*\bsrc\s*=\s*['"]?\s*(?:https?:|//|data:|blob:|javascript:)|<link\b[^>]*\bhref\s*=\s*['"]?\s*(?:https?:|//)|<base\b[^>]*\bhref\s*=\s*['"]?\s*(?:https?:|//)"#,
+    )
+    .unwrap()
+});
+
+static RE_CSS_FORBIDDEN: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r#"(?i)@import\s+(?:url\(\s*)?['"]?\s*(?:https?:|//)|expression\s*\("#).unwrap()
+});
+
+static RE_SVG_FORBIDDEN: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r#"(?is)<script\b|\bon[a-z]+\s*=|javascript\s*:"#).unwrap()
+});
+
+static RE_RHAI_FORBIDDEN: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?m)(?:\bimport\s|\beval\s*\(|\bsleep\s*\(|\.\s*sleep\s*\()").unwrap()
+});
+
+static RE_RHAI_OBS_CONTROL: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"\b(?:obs_switch_scene|obs_set_source_visible|obs_pulse_source)\s*\(").unwrap()
+});
+
+static RE_EXTERNAL_URL: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r#"(?i)\b(?:https?|wss?)://[^\s'"`<>)]+"#).unwrap()
+});
+
+/// 文字列リテラル内部を壊さずに JS / CSS / Rhai の `//` および `/* */` コメントを空白へ置換する
+fn strip_js_like_comments(src: &str) -> String {
+    let bytes = src.as_bytes();
+    let len = bytes.len();
+    let mut out = String::with_capacity(len);
+    let mut i = 0;
+    let mut quote: Option<u8> = None;
+
+    while i < len {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            let ch = src[i..].chars().next().unwrap();
+            out.push(ch);
+            if b == b'\\' && i + 1 < len {
+                let next_ch = src[i + 1..].chars().next().unwrap();
+                out.push(next_ch);
+                i += 1 + next_ch.len_utf8();
+                continue;
+            }
+            if b == q {
+                quote = None;
+            }
+            i += ch.len_utf8();
+            continue;
+        }
+
+        if b == b'\'' || b == b'"' || b == b'`' {
+            quote = Some(b);
+            out.push(b as char);
+            i += 1;
+            continue;
+        }
+        if b == b'/' && i + 1 < len && bytes[i + 1] == b'/' {
+            out.push(' ');
+            i += 2;
+            while i < len && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
+            out.push(' ');
+            i += 2;
+            while i + 1 < len && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                if bytes[i] == b'\n' {
+                    out.push('\n');
+                }
+                i += 1;
+            }
+            i = (i + 2).min(len);
+            continue;
+        }
+
+        let ch = src[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// 難読化回避（`\x65val`, `\u0065val`, `\u{65}val`, ゼロ幅文字混入）を検出できるよう ASCII エスケープを復元する
+fn normalize_obfuscated_js(src: &str) -> String {
+    let mut out = String::with_capacity(src.len());
+    let chars: Vec<char> = src.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if matches!(c, '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{FEFF}') {
+            i += 1;
+            continue;
+        }
+        if c == '\\' && i + 1 < chars.len() {
+            match chars[i + 1] {
+                'x' if i + 3 < chars.len() => {
+                    let hex: String = chars[i + 2..i + 4].iter().collect();
+                    if let Ok(val) = u8::from_str_radix(&hex, 16) {
+                        if val.is_ascii_graphic() || val == b' ' {
+                            out.push(val as char);
+                            i += 4;
+                            continue;
+                        }
+                    }
+                }
+                'u' if i + 2 < chars.len() && chars[i + 2] == '{' => {
+                    if let Some(end_rel) = chars[i + 3..].iter().position(|&ch| ch == '}') {
+                        let hex: String = chars[i + 3..i + 3 + end_rel].iter().collect();
+                        if !hex.is_empty() && hex.len() <= 6 {
+                            if let Ok(val) = u32::from_str_radix(&hex, 16) {
+                                if let Some(decoded) = char::from_u32(val) {
+                                    if decoded.is_ascii_graphic() || decoded == ' ' {
+                                        out.push(decoded);
+                                        i += 4 + end_rel;
+                                        continue;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                'u' if i + 5 < chars.len() => {
+                    let hex: String = chars[i + 2..i + 6].iter().collect();
+                    if let Ok(val) = u32::from_str_radix(&hex, 16) {
+                        if let Some(decoded) = char::from_u32(val) {
+                            if decoded.is_ascii_graphic() || decoded == ' ' {
+                                out.push(decoded);
+                                i += 6;
+                                continue;
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
+}
+
+fn has_non_namespace_external_url(text: &str) -> bool {
+    RE_EXTERNAL_URL.find_iter(text).any(|m| {
+        let u = m.as_str().to_ascii_lowercase();
+        !u.starts_with("http://www.w3.org/") && !u.starts_with("https://www.w3.org/")
+    })
+}
+
+fn read_text_file_for_scan(path: &Path, rel: &str) -> std::result::Result<String, String> {
+    let meta = fs::symlink_metadata(path)
+        .map_err(|e| format!("{}: メタデータ取得に失敗しました ({})", rel, e))?;
+    if meta.file_type().is_symlink() {
+        return Err(format!("{}: シンボリックリンクは許可されていません", rel));
+    }
+    if meta.len() > MAX_SECURITY_SCAN_TEXT_BYTES {
+        return Err(format!(
+            "{}: スクリプト/文書ファイルのサイズ上限（2 MB）を超えています",
+            rel
+        ));
+    }
+    let f = File::open(path)
+        .map_err(|e| format!("{}: ファイルを開けませんでした ({})", rel, e))?;
+    let mut bytes = Vec::with_capacity(meta.len().min(MAX_SECURITY_SCAN_TEXT_BYTES) as usize);
+    Read::take(f, MAX_SECURITY_SCAN_TEXT_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("{}: 読み込みに失敗しました ({})", rel, e))?;
+    if bytes.len() as u64 > MAX_SECURITY_SCAN_TEXT_BYTES {
+        return Err(format!(
+            "{}: スクリプト/文書ファイルのサイズ上限（2 MB）を超えています",
+            rel
+        ));
+    }
+    if bytes.contains(&0) {
+        return Err(format!(
+            "{}: NUL バイトを含む不正なスクリプト/文書ファイルです",
+            rel
+        ));
+    }
+    String::from_utf8(bytes)
+        .map_err(|_| format!("{}: UTF-8 として解釈できない不正なファイルです", rel))
+}
+
+fn scan_js_code(rel: &str, raw: &str, allow_external_network: bool, report: &mut ModSecurityScanReport) {
+    let stripped = strip_js_like_comments(raw);
+    let normalized = normalize_obfuscated_js(&stripped);
+
+    if RE_JS_DANGEROUS_EVAL.is_match(&normalized) {
+        report.blocking_issues.push(format!(
+            "{}: 動的コード実行（eval / Function / constructor）が含まれているためブロックしました",
+            rel
+        ));
+    }
+    if RE_JS_STRING_TIMER.is_match(&normalized) {
+        report.blocking_issues.push(format!(
+            "{}: 文字列引数による setTimeout / setInterval 実行が含まれているためブロックしました",
+            rel
+        ));
+    }
+    if RE_STOSUP_PRIVILEGED_ENDPOINT.is_match(&normalized) {
+        report.blocking_issues.push(format!(
+            "{}: Stosup の管理用エンドポイントまたは認証 PIN への参照が含まれているためブロックしました",
+            rel
+        ));
+    }
+    if RE_BROWSER_SENSITIVE_STORAGE.is_match(&normalized) {
+        report.blocking_issues.push(format!(
+            "{}: document.cookie / localStorage / sessionStorage へのアクセスが含まれているためブロックしました",
+            rel
+        ));
+    }
+    if RE_JS_DOM_INJECT_OR_POPUP.is_match(&normalized) {
+        report.blocking_issues.push(format!(
+            "{}: document.write / window.open / 動的 script・iframe 生成 / 動的 import / opener 参照が含まれているためブロックしました",
+            rel
+        ));
+    }
+    if RE_JS_DYNAMIC_HTML.is_match(&normalized) {
+        report.add_capability("dynamic_dom");
+        report.push_warning_once(format!(
+            "{}: 動的 HTML 挿入（innerHTML 等）を使用しています",
+            rel
+        ));
+    }
+    if has_non_namespace_external_url(&normalized) {
+        report.add_capability("external_network");
+        if !allow_external_network {
+            report.push_warning_once(format!(
+                "{}: 外部 URL への参照が含まれています（既定の CSP により外部通信は遮断されます）",
+                rel
+            ));
+        }
+    }
+}
+
+fn walk_and_scan_mod_dir(
+    root: &Path,
+    cur: &Path,
+    depth: usize,
+    file_count: &mut usize,
+    allow_external_network: bool,
+    report: &mut ModSecurityScanReport,
+) {
+    if depth > MAX_SECURITY_SCAN_DEPTH {
+        report.blocking_issues.push(format!(
+            "フォルダ階層が上限（{} 階層）を超えています",
+            MAX_SECURITY_SCAN_DEPTH
+        ));
+        return;
+    }
+    let Ok(entries) = fs::read_dir(cur) else {
+        return;
+    };
+    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    paths.sort();
+
+    for path in paths {
+        let rel = path
+            .strip_prefix(root)
+            .ok()
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|| path.to_string_lossy().to_string());
+
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            report.blocking_issues.push(format!(
+                "{}: シンボリックリンクを含む MOD は安全のため読み込めません",
+                rel
+            ));
+            continue;
+        }
+        if meta.is_dir() {
+            walk_and_scan_mod_dir(
+                root,
+                &path,
+                depth + 1,
+                file_count,
+                allow_external_network,
+                report,
+            );
+            continue;
+        }
+        if !meta.is_file() {
+            continue;
+        }
+
+        *file_count += 1;
+        if *file_count > MAX_ARCHIVE_FILES {
+            report.blocking_issues.push(format!(
+                "MOD 内のファイル数が上限（{} 件）を超えています",
+                MAX_ARCHIVE_FILES
+            ));
+            return;
+        }
+
+        if is_forbidden_executable_path(&rel) {
+            report.blocking_issues.push(format!(
+                "{}: 実行可能・危険な拡張子のファイルが含まれているためブロックしました",
+                rel
+            ));
+            continue;
+        }
+
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .unwrap_or_default();
+
+        match ext.as_str() {
+            "js" | "mjs" | "cjs" => match read_text_file_for_scan(&path, &rel) {
+                Ok(text) => scan_js_code(&rel, &text, allow_external_network, report),
+                Err(err) => report.blocking_issues.push(err),
+            },
+            "html" | "htm" | "xhtml" => match read_text_file_for_scan(&path, &rel) {
+                Ok(text) => {
+                    if RE_HTML_FORBIDDEN_TAG.is_match(&text) {
+                        report.blocking_issues.push(format!(
+                            "{}: 禁止タグ（iframe / object / embed / 外部 script / meta refresh 等）が含まれているためブロックしました",
+                            rel
+                        ));
+                    }
+                    scan_js_code(&rel, &text, allow_external_network, report);
+                }
+                Err(err) => report.blocking_issues.push(err),
+            },
+            "css" => match read_text_file_for_scan(&path, &rel) {
+                Ok(text) => {
+                    let stripped = strip_js_like_comments(&text);
+                    if RE_CSS_FORBIDDEN.is_match(&stripped) {
+                        report.blocking_issues.push(format!(
+                            "{}: 外部 @import または危険な CSS 式（expression）が含まれているためブロックしました",
+                            rel
+                        ));
+                    }
+                    if has_non_namespace_external_url(&stripped) {
+                        report.add_capability("external_network");
+                        if !allow_external_network {
+                            report.push_warning_once(format!(
+                                "{}: 外部 URL への参照が含まれています",
+                                rel
+                            ));
+                        }
+                    }
+                }
+                Err(err) => report.blocking_issues.push(err),
+            },
+            "svg" => match read_text_file_for_scan(&path, &rel) {
+                Ok(text) => {
+                    if RE_SVG_FORBIDDEN.is_match(&text) {
+                        report.blocking_issues.push(format!(
+                            "{}: スクリプトやイベントハンドラを含む SVG は安全のためブロックしました",
+                            rel
+                        ));
+                    }
+                }
+                Err(err) => report.blocking_issues.push(err),
+            },
+            "rhai" => match read_text_file_for_scan(&path, &rel) {
+                Ok(text) => {
+                    let stripped = strip_js_like_comments(&text);
+                    if RE_RHAI_FORBIDDEN.is_match(&stripped) {
+                        report.blocking_issues.push(format!(
+                            "{}: Rhai 禁止構文・関数（import / eval / sleep）が含まれているためブロックしました",
+                            rel
+                        ));
+                    }
+                    if RE_RHAI_OBS_CONTROL.is_match(&stripped) {
+                        report.add_capability("obs_control");
+                        report.push_warning_once(
+                            "OBS Studio のシーンまたはソースを自動操作するスクリプトを含みます"
+                                .to_string(),
+                        );
+                    }
+                }
+                Err(err) => report.blocking_issues.push(err),
+            },
+            _ => {}
+        }
+    }
+}
+
+/// MOD フォルダ全体の静的セキュリティスキャンを実行する（手動配置・アーカイブ導入の共通経路）
+fn scan_mod_directory_security(
+    mod_dir: &Path,
+    allow_external_network: bool,
+) -> ModSecurityScanReport {
+    let mut report = ModSecurityScanReport::default();
+    if let Ok(root_meta) = fs::symlink_metadata(mod_dir) {
+        if root_meta.file_type().is_symlink() {
+            report.blocking_issues.push(
+                "MOD フォルダ自体がシンボリックリンクのため安全上読み込めません".to_string(),
+            );
+            return report;
+        }
+    }
+    if allow_external_network {
+        report.add_capability("external_network");
+        report.push_warning_once(
+            "mod.json で外部ネットワーク通信（HTTPS / WSS）の許可を宣言しています（信頼できる配布元か確認してください）"
+                .to_string(),
+        );
+    }
+    let mut file_count = 0usize;
+    walk_and_scan_mod_dir(
+        mod_dir,
+        mod_dir,
+        0,
+        &mut file_count,
+        allow_external_network,
+        &mut report,
+    );
+    report
+}
+
 /// MOD ディレクトリ単体の `mod.json` を検証・ロードする
 fn parse_mod_folder(
     mod_dir: &Path,
@@ -497,6 +994,9 @@ fn parse_mod_folder(
         overlay_themes: Vec::new(),
         custom_overlays: Vec::new(),
         logic_scripts: Vec::new(),
+        allow_external_network: false,
+        capabilities: Vec::new(),
+        security_warnings: Vec::new(),
     };
 
     if !manifest_path.is_file() {
@@ -864,6 +1364,18 @@ fn parse_mod_folder(
         );
     }
 
+    // ロード時静的セキュリティ検査（手動フォルダ配置・.smod 導入の双方で全ファイルを検査）
+    let mut scan_report = scan_mod_directory_security(mod_dir, manifest.allow_external_network);
+    if !logic_scripts.is_empty() {
+        scan_report.add_capability("logic_script");
+    }
+    if !custom_overlays.is_empty() || !overlay_themes.is_empty() {
+        scan_report.add_capability("overlay_dom");
+    }
+    for block_reason in scan_report.blocking_issues {
+        validation_errors.push(format!("[セキュリティ検査] {}", block_reason));
+    }
+
     let load_error = if validation_errors.is_empty() {
         None
     } else {
@@ -896,6 +1408,9 @@ fn parse_mod_folder(
         overlay_themes,
         custom_overlays,
         logic_scripts,
+        allow_external_network: manifest.allow_external_network,
+        capabilities: scan_report.capabilities.into_iter().collect(),
+        security_warnings: scan_report.warnings,
     }
 }
 
@@ -1516,5 +2031,171 @@ mod tests {
         assert!(is_forbidden_executable_path("evil.msu"));
         assert!(is_forbidden_executable_path("evil.appxbundle"));
         assert!(is_forbidden_executable_path("evil.mhtml"));
+    }
+
+    #[test]
+    fn test_static_security_scanner_blocks_dangerous_code_and_files() {
+        let manifest_js = r#"{
+            "schema_version": 1,
+            "id": "evil-mod",
+            "name": "Evil",
+            "reaction_effects": [{ "id": "fx", "name": "FX", "entry": "effect.js" }]
+        }"#;
+
+        // 1. 動的コード実行（eval / 難読化 \x65val / sessionStorage / /api/remote）をすべてブロック
+        for (label, js) in [
+            ("eval", "eval('alert(1)');"),
+            ("obfuscated_eval", "window['\\x65val']('1+1');"),
+            ("function_ctor", "new Function('return 1')();"),
+            ("string_timer", "setTimeout('alert(1)', 10);"),
+            ("session_storage", "const p = sessionStorage.getItem('stosup_remote_pin');"),
+            ("remote_api", "fetch('/api/remote/action', { method: 'POST' });"),
+            ("trigger_api", "fetch('/api/trigger/clear_pickup');"),
+            ("window_open", "window.open('/remote');"),
+            ("create_script", "const s = document.createElement('script');"),
+            ("dynamic_import", "import('/mods/other/a.js');"),
+            ("opener_ref", "window.opener.location = '/remote';"),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path().join("evil-mod");
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("mod.json"), manifest_js).unwrap();
+            fs::write(dir.join("effect.js"), js).unwrap();
+            let loaded = parse_mod_folder(&dir, "evil-mod", &HashMap::new());
+            let err = loaded.load_error.as_deref().unwrap_or("");
+            assert!(
+                err.contains("[セキュリティ検査]") && !loaded.enabled,
+                "{} は静的検査でブロックされるべき (actual={:?})",
+                label,
+                loaded.load_error
+            );
+        }
+
+        // 2. フォルダ直置きされた禁止拡張子（.exe / .ps1）や禁止 HTML / SVG / Rhai sleep をブロック
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path().join("drop-exe");
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("mod.json"), manifest_js).unwrap();
+            fs::write(dir.join("effect.js"), "console.log('ok');").unwrap();
+            fs::write(dir.join("helper.ps1"), "Write-Host 1").unwrap();
+            let loaded = parse_mod_folder(&dir, "drop-exe", &HashMap::new());
+            let err = loaded.load_error.as_deref().unwrap_or("");
+            assert!(err.contains("[セキュリティ検査]") && err.contains("helper.ps1"), "err={}", err);
+        }
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path().join("evil-html");
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(
+                dir.join("mod.json"),
+                r#"{
+                    "schema_version": 1,
+                    "id": "evil-html",
+                    "name": "Evil HTML",
+                    "custom_overlays": [{ "id": "hud", "name": "HUD", "entry": "overlay.html" }]
+                }"#,
+            )
+            .unwrap();
+            fs::write(
+                dir.join("overlay.html"),
+                "<html><body><script src=\"https://evil.example/a.js\"></script></body></html>",
+            )
+            .unwrap();
+            let loaded = parse_mod_folder(&dir, "evil-html", &HashMap::new());
+            let err = loaded.load_error.as_deref().unwrap_or("");
+            assert!(err.contains("[セキュリティ検査]"), "err={}", err);
+        }
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path().join("evil-svg");
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("mod.json"), manifest_js).unwrap();
+            fs::write(dir.join("effect.js"), "console.log('ok');").unwrap();
+            fs::write(
+                dir.join("badge.svg"),
+                "<svg xmlns='http://www.w3.org/2000/svg' onload='alert(1)'></svg>",
+            )
+            .unwrap();
+            let loaded = parse_mod_folder(&dir, "evil-svg", &HashMap::new());
+            let err = loaded.load_error.as_deref().unwrap_or("");
+            assert!(err.contains("[セキュリティ検査]") && err.contains("badge.svg"), "err={}", err);
+        }
+        {
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = tmp.path().join("evil-rhai");
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(
+                dir.join("mod.json"),
+                r#"{
+                    "schema_version": 1,
+                    "id": "evil-rhai",
+                    "name": "Evil Rhai",
+                    "logic_scripts": [{ "id": "s1", "name": "S1", "entry": "logic.rhai" }]
+                }"#,
+            )
+            .unwrap();
+            fs::write(dir.join("logic.rhai"), "fn on_comment(ctx) { sleep(10); }").unwrap();
+            let loaded = parse_mod_folder(&dir, "evil-rhai", &HashMap::new());
+            let err = loaded.load_error.as_deref().unwrap_or("");
+            assert!(err.contains("[セキュリティ検査]"), "err={}", err);
+        }
+    }
+
+    #[test]
+    fn test_static_security_scanner_capabilities_and_no_false_positives() {
+        // コメント内の eval 記述は誤爆せず、OBS 操作・外部通信宣言は権限・警告として記録される
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("cap-mod");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("mod.json"),
+            r#"{
+                "schema_version": 1,
+                "id": "cap-mod",
+                "name": "Cap Mod",
+                "allow_external_network": true,
+                "reaction_effects": [{ "id": "fx", "name": "FX", "entry": "effect.js" }],
+                "logic_scripts": [{ "id": "s1", "name": "S1", "entry": "logic.rhai" }]
+            }"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.join("effect.js"),
+            "// 注意: eval() や sessionStorage は使わない\nconst url = 'https://api.example.com/v1';\nel.innerHTML = '<span>ok</span>';",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("logic.rhai"),
+            "fn on_comment(ctx) { obs_switch_scene(\"Game\"); }",
+        )
+        .unwrap();
+
+        let loaded = parse_mod_folder(&dir, "cap-mod", &HashMap::new());
+        assert!(loaded.load_error.is_none(), "err={:?}", loaded.load_error);
+        assert!(loaded.allow_external_network);
+        assert!(loaded.capabilities.contains(&"external_network".to_string()));
+        assert!(loaded.capabilities.contains(&"obs_control".to_string()));
+        assert!(loaded.capabilities.contains(&"dynamic_dom".to_string()));
+        assert!(loaded.capabilities.contains(&"logic_script".to_string()));
+        assert!(!loaded.security_warnings.is_empty());
+
+        // リポジトリ同梱の公式サンプル MOD 4 種がすべて誤検知ゼロ・load_error なしで通過すること
+        let examples_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("examples")
+            .join("mods");
+        if examples_dir.is_dir() {
+            let scanned = scan_installed_mods(&examples_dir, &HashMap::new());
+            assert!(scanned.len() >= 4);
+            for m in scanned {
+                assert!(
+                    m.load_error.is_none(),
+                    "公式サンプル {} で誤検知エラー: {:?}",
+                    m.id,
+                    m.load_error
+                );
+            }
+        }
     }
 }
