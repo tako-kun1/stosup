@@ -1094,7 +1094,7 @@ class _CommentsScreenState extends State<CommentsScreen> {
                                     const SizedBox(height: 4),
                                     Text(
                                       ctrl.comments.isEmpty
-                                          ? 'YouTube 配信 URL や @ハンドルを入力するか「デモ配信」ボタンを押すとコメントが表示されます。'
+                                          ? 'YouTube・Twitch・ニコ生・ツイキャスの配信 URL を入力するか、メニューから「デモ配信」を起動するとコメントが表示されます。'
                                           : 'キーワードやフィルタを「すべて」に戻すと全コメントが表示されます。',
                                       style: TextStyle(
                                           fontSize: 12.5, color: p.textMuted),
@@ -2105,7 +2105,7 @@ class _QuickStartCard extends StatelessWidget {
                     step: 'STEP 1',
                     icon: Icons.live_tv_outlined,
                     title: '配信に接続 / デモ確認',
-                    desc: 'YouTube URL を入力するか、まずはデモ配信で動作をお試しください。',
+                    desc: 'YouTube・Twitch・ニコ生・ツイキャスの配信 URL を入力するか、まずはデモ配信で動作をお試しください。',
                     actionLabel: 'デモ配信で試す',
                     onAction: onTryDemo,
                   ),

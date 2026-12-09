@@ -275,7 +275,7 @@ class _SuperchatScreenState extends State<SuperchatScreen> {
                           ),
                           const SizedBox(height: 4),
                           Text(
-                            'YouTube Live 接続時に自動記録されるほか、「テスト送信」から動作・OBS 表示を確認できます。',
+                            '配信接続時（YouTube・Twitch・ニコ生・ツイキャス）に自動記録されるほか、「テスト送信」から動作・OBS 表示を確認できます。',
                             style: TextStyle(color: p.textMuted, fontSize: 12.5),
                           ),
                         ],

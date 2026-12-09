@@ -1111,24 +1111,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         label: const Text('YouTube Live（対応済み）'),
                       ),
                       Chip(
+                        avatar: Icon(Icons.check_circle,
+                            color: p.success, size: 16),
+                        label: const Text('Twitch（対応済み）'),
+                      ),
+                      Chip(
+                        avatar: Icon(Icons.check_circle,
+                            color: p.success, size: 16),
+                        label: const Text('ニコニコ生放送（対応済み）'),
+                      ),
+                      Chip(
+                        avatar: Icon(Icons.check_circle,
+                            color: p.success, size: 16),
+                        label: const Text('ツイキャス（対応済み）'),
+                      ),
+                      Chip(
                         avatar:
                             Icon(Icons.science, color: p.accent, size: 16),
                         label: const Text('デモ配信モード（対応済み）'),
-                      ),
-                      Chip(
-                        avatar: Icon(Icons.schedule,
-                            color: p.textMuted, size: 16),
-                        label: const Text('Twitch（今後対応予定）'),
-                      ),
-                      Chip(
-                        avatar: Icon(Icons.schedule,
-                            color: p.textMuted, size: 16),
-                        label: const Text('ニコニコ生放送（今後対応予定）'),
-                      ),
-                      Chip(
-                        avatar: Icon(Icons.schedule,
-                            color: p.textMuted, size: 16),
-                        label: const Text('ツイキャス（今後対応予定）'),
                       ),
                     ],
                   ),

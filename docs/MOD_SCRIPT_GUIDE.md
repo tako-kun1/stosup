@@ -120,7 +120,7 @@ fn on_test(ctx) {
 | `ctx.user_id` | 文字列 | 視聴者アカウント ID |
 | `ctx.user_name` | 文字列 | 視聴者表示名 |
 | `ctx.message` | 文字列 | コメント本文 |
-| `ctx.platform` | 文字列 | `"youtube"` / `"twitch"` / `"demo"` |
+| `ctx.platform` | 文字列 | `"youtube"` / `"twitch"` / `"niconico"` / `"twitcasting"` / `"demo"` |
 | `ctx.is_first_time` | 真偽値 | 初見視聴者かどうか |
 | `ctx.is_owner` | 真偽値 | 配信者（チャンネル所有者）かどうか |
 | `ctx.is_moderator` | 真偽値 | モデレーターかどうか |
