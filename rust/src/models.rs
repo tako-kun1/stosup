@@ -6,6 +6,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum PlatformKind {
     YouTube,
+    Twitch,
+    Niconico,
+    TwitCasting,
     Demo,
 }
 
@@ -13,6 +16,9 @@ impl PlatformKind {
     pub fn as_str(&self) -> &'static str {
         match self {
             PlatformKind::YouTube => "youtube",
+            PlatformKind::Twitch => "twitch",
+            PlatformKind::Niconico => "niconico",
+            PlatformKind::TwitCasting => "twitcasting",
             PlatformKind::Demo => "demo",
         }
     }
@@ -20,6 +26,9 @@ impl PlatformKind {
     pub fn from_str_lossy(s: &str) -> Self {
         match s.to_lowercase().as_str() {
             "youtube" => PlatformKind::YouTube,
+            "twitch" => PlatformKind::Twitch,
+            "niconico" => PlatformKind::Niconico,
+            "twitcasting" => PlatformKind::TwitCasting,
             _ => PlatformKind::Demo,
         }
     }
@@ -32,6 +41,14 @@ pub enum ConnectionMode {
     YouTubeInnerTube,
     /// YouTube Data API v3 公式ポーリング（OAuth認証が必要）
     YouTubeDataApi,
+    /// Twitch ライブチャット（IRC over WSS・ログイン不要で読み取り可能）
+    TwitchIrc,
+    /// ニコニコ生放送（NDGR 新コメントサーバー・ログイン不要で読み取り可能）
+    NiconicoLive,
+    /// ツイキャス（ログイン不要・PubSub リアルタイム受信）
+    TwitCastingPublic,
+    /// ツイキャス公式 API v2（アクセストークン認証・コメント投稿対応）
+    TwitCastingApi,
     /// ローカル検証用デモ配信モード
     Demo,
 }
@@ -57,6 +74,26 @@ pub struct ConnectionStateDto {
     pub can_post_chat: bool,
     #[serde(default)]
     pub reconnect_attempt: u32,
+}
+
+/// マルチストリーム同時接続中の 1 配信スロット情報
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActiveStreamConnection {
+    pub connection_id: String,
+    pub status: ConnectionStatus,
+    pub platform: PlatformKind,
+    pub mode: ConnectionMode,
+    pub stream_title: String,
+    pub stream_id: String,
+    pub can_post_chat: bool,
+    #[serde(default)]
+    pub reconnect_attempt: u32,
+    #[serde(default)]
+    pub error_message: Option<String>,
+    pub connected_at_ms: i64,
+    /// 自分のチャンネル以外の配信（コメント取得のみ）
+    #[serde(default)]
+    pub is_other_channel: bool,
 }
 
 impl Default for ConnectionStateDto {
@@ -237,6 +274,9 @@ pub struct CommentItem {
     /// スパチャ・メンバーシップのティア強調色
     #[serde(default)]
     pub event_accent_color: Option<String>,
+    /// 自分のチャンネル以外の配信から取得したコメント（表示のみ・各機能へは反映しない）
+    #[serde(default)]
+    pub from_other_channel: bool,
 }
 
 /// スーパーチャット / メンバーシップ専用管理アイテム（お礼済み・読み忘れチェック対応）
@@ -1199,6 +1239,19 @@ pub struct OverlayConfig {
     /// 各オーバーレイ別の GUI ビジュアルスタイル設定（キー: "comments", "superchat", "pickup", "poll", "queue", "media", "lottery", "counter", "first_time"）
     #[serde(default)]
     pub visual_styles: HashMap<String, OverlayVisualStyle>,
+    /// コメント表示モーション（"list" | "flow" | "drop" | "rise"）
+    #[serde(default = "default_comment_display_mode")]
+    pub comment_display_mode: String,
+    /// アバターアイコン装飾フレーム（"inherit" | "circle" | "rounded" | "star" | "hexagon" | "snowflake" | "diamond" | "ring"）
+    #[serde(default = "default_inherit_str")]
+    pub comment_avatar_frame: String,
+    /// OBS コメントオーバーレイにプラットフォームバッジ（YT / TW / ニコ生 / キャス）を表示するか
+    #[serde(default = "default_true")]
+    pub show_platform_badges: bool,
+}
+
+fn default_comment_display_mode() -> String {
+    "list".to_string()
 }
 
 /// ソフト単体で高度なデザイン・テキスト装飾を行うための構造化スタイル
@@ -1437,6 +1490,9 @@ impl Default for OverlayConfig {
             queue_custom_css: String::new(),
             media_custom_css: String::new(),
             visual_styles: HashMap::new(),
+            comment_display_mode: default_comment_display_mode(),
+            comment_avatar_frame: default_inherit_str(),
+            show_platform_badges: true,
         }
     }
 }
@@ -1449,6 +1505,12 @@ pub struct YouTubeOAuthStatus {
     pub is_authenticated: bool,
     pub account_name: Option<String>,
     pub expires_at_ms: Option<i64>,
+}
+
+/// ツイキャス公式 API v2 アクセストークン設定状態
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TwitCastingAuthStatus {
+    pub has_access_token: bool,
 }
 
 /// GitHub Releases アップデート確認結果
@@ -1523,6 +1585,8 @@ pub struct RawIncomingComment {
     pub amount_micros: u64,
     pub currency: String,
     pub tier_color: Option<String>,
+    /// 自分のチャンネル以外の配信から取得したコメント（表示のみ・各機能へは反映しない）
+    pub from_other_channel: bool,
 }
 
 /// NG ワード検知時の動作モード
@@ -2077,6 +2141,14 @@ pub enum AppEventKind {
     ProfilesUpdated,
     ConnectionHistoryUpdated,
     ModsUpdated,
+    OnAirTickerUpdated,
+    StageTimerUpdated,
+    SoundPadsUpdated,
+    CreditsRollUpdated,
+    SetlistUpdated,
+    StageArcadeUpdated,
+    ReadCommentsUpdated,
+    ActiveConnectionsUpdated,
     SystemNotice,
 }
 
@@ -2106,6 +2178,14 @@ pub struct AppEvent {
     pub obs_ws_status: Option<ObsWsStatus>,
     pub profiles: Option<Vec<StreamProfileSummary>>,
     pub mods: Option<Vec<InstalledMod>>,
+    pub on_air_ticker: Option<OnAirTickerConfig>,
+    pub stage_timer: Option<StageTimerState>,
+    pub sound_pads: Option<Vec<SoundPadItem>>,
+    pub credits_roll: Option<CreditsRollState>,
+    pub setlist: Option<SetlistState>,
+    pub stage_arcade: Option<StageArcadeState>,
+    pub read_comment_ids: Option<Vec<String>>,
+    pub active_connections: Option<Vec<ActiveStreamConnection>>,
     pub notice_level: Option<String>,
     pub notice_message: Option<String>,
 }
@@ -2136,6 +2216,14 @@ impl AppEvent {
             obs_ws_status: None,
             profiles: None,
             mods: None,
+            on_air_ticker: None,
+            stage_timer: None,
+            sound_pads: None,
+            credits_roll: None,
+            setlist: None,
+            stage_arcade: None,
+            read_comment_ids: None,
+            active_connections: None,
             notice_level: None,
             notice_message: None,
         }
@@ -2281,6 +2369,54 @@ impl AppEvent {
         e
     }
 
+    pub fn on_air_ticker_updated(cfg: OnAirTickerConfig) -> Self {
+        let mut e = Self::empty(AppEventKind::OnAirTickerUpdated);
+        e.on_air_ticker = Some(cfg);
+        e
+    }
+
+    pub fn stage_timer_updated(state: StageTimerState) -> Self {
+        let mut e = Self::empty(AppEventKind::StageTimerUpdated);
+        e.stage_timer = Some(state);
+        e
+    }
+
+    pub fn sound_pads_updated(pads: Vec<SoundPadItem>) -> Self {
+        let mut e = Self::empty(AppEventKind::SoundPadsUpdated);
+        e.sound_pads = Some(pads);
+        e
+    }
+
+    pub fn credits_roll_updated(state: CreditsRollState) -> Self {
+        let mut e = Self::empty(AppEventKind::CreditsRollUpdated);
+        e.credits_roll = Some(state);
+        e
+    }
+
+    pub fn setlist_updated(state: SetlistState) -> Self {
+        let mut e = Self::empty(AppEventKind::SetlistUpdated);
+        e.setlist = Some(state);
+        e
+    }
+
+    pub fn stage_arcade_updated(state: StageArcadeState) -> Self {
+        let mut e = Self::empty(AppEventKind::StageArcadeUpdated);
+        e.stage_arcade = Some(state);
+        e
+    }
+
+    pub fn read_comments_updated(ids: Vec<String>) -> Self {
+        let mut e = Self::empty(AppEventKind::ReadCommentsUpdated);
+        e.read_comment_ids = Some(ids);
+        e
+    }
+
+    pub fn active_connections_updated(connections: Vec<ActiveStreamConnection>) -> Self {
+        let mut e = Self::empty(AppEventKind::ActiveConnectionsUpdated);
+        e.active_connections = Some(connections);
+        e
+    }
+
     pub fn system_notice(level: impl Into<String>, message: impl Into<String>) -> Self {
         let mut e = Self::empty(AppEventKind::SystemNotice);
         e.notice_level = Some(level.into());
@@ -2300,6 +2436,30 @@ pub struct OverlayClientStats {
     pub ws_send_timeout_count: u64,
     pub ws_idle_timeout_count: u64,
     pub config_update_count: u64,
+}
+
+/// 自分のチャンネル設定（各配信サイトごとに任意）。
+/// 登録したサイトでは、登録チャンネル以外の配信のコメントを「取得のみ」として扱う。
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OwnChannelConfig {
+    /// YouTube: 入力されたチャンネル URL / @ハンドル / チャンネル ID（表示用）
+    #[serde(default)]
+    pub youtube_input: String,
+    /// YouTube: 解決済みのチャンネル ID（UC から始まる 24 文字）
+    #[serde(default)]
+    pub youtube_channel_id: String,
+    /// Twitch: チャンネルのログイン名（小文字）
+    #[serde(default)]
+    pub twitch_login: String,
+    /// ニコニコ生放送: ユーザー ID（数字）またはチャンネル ID（ch…）/ コミュニティ ID（co…）
+    #[serde(default)]
+    pub niconico_id: String,
+    /// ツイキャス: ユーザー ID（例: c:username）
+    #[serde(default)]
+    pub twitcasting_user_id: String,
+    /// 初回起動時の設定案内を表示済みか
+    #[serde(default)]
+    pub setup_prompted: bool,
 }
 
 /// アプリ全体の UI 使い勝手設定（ウィンドウ記憶・サイドバー折りたたみ・文字サイズ等）
@@ -2329,6 +2489,435 @@ impl Default for UiPreferences {
             comment_font_scale: default_comment_font_scale(),
             quick_start_dismissed: false,
             overlay_live_sync: false,
+        }
+    }
+}
+
+// ============================================================================
+// パック2: オンエアデッキ（オンエアティッカー＆札 / ステージタイマー＆達成ゲージ / SEパッド）
+// ============================================================================
+
+/// オンエアティッカー＆ステータス札の設定（/overlay/ticker）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OnAirTickerConfig {
+    /// ステータス札メイン表示（例: "ON AIR", "BREAK", "STANDBY"）
+    #[serde(default = "default_ticker_status_label")]
+    pub status_label: String,
+    /// ステータス札サブ表示（例: "配信中", "休憩中", "準備中"）
+    #[serde(default = "default_ticker_status_sublabel")]
+    pub status_sublabel: String,
+    /// ステータス札のアクセント色 (HEX)
+    #[serde(default = "default_ticker_status_color")]
+    pub status_color: String,
+    /// 現在時刻を表示するか
+    #[serde(default = "default_true")]
+    pub show_clock: bool,
+    /// 配信経過時間を表示するか
+    #[serde(default = "default_true")]
+    pub show_elapsed: bool,
+    /// 経過時間計測の基準タイムスタンプ (UTC ms)
+    #[serde(default)]
+    pub elapsed_started_at_ms: Option<i64>,
+    /// お知らせ帯（テロップ）を表示するか
+    #[serde(default = "default_true")]
+    pub show_ticker_bar: bool,
+    /// スクロール表示するお知らせメッセージ一覧
+    #[serde(default = "default_ticker_items")]
+    pub ticker_items: Vec<String>,
+    /// お知らせ帯の1周スクロール秒数 (10..=120)
+    #[serde(default = "default_ticker_speed")]
+    pub ticker_speed_sec: u32,
+    /// 全体のアクセント色
+    #[serde(default = "default_deck_accent")]
+    pub accent_color: String,
+}
+
+fn default_ticker_status_label() -> String {
+    "ON AIR".to_string()
+}
+fn default_ticker_status_sublabel() -> String {
+    "配信中".to_string()
+}
+fn default_ticker_status_color() -> String {
+    "#EF4444".to_string()
+}
+fn default_ticker_items() -> Vec<String> {
+    vec![
+        "高評価・チャンネル登録よろしくお願いします！".to_string(),
+        "初見さんも気軽にコメントしてください！".to_string(),
+    ]
+}
+fn default_ticker_speed() -> u32 {
+    28
+}
+fn default_deck_accent() -> String {
+    "#38BDF8".to_string()
+}
+
+impl Default for OnAirTickerConfig {
+    fn default() -> Self {
+        Self {
+            status_label: default_ticker_status_label(),
+            status_sublabel: default_ticker_status_sublabel(),
+            status_color: default_ticker_status_color(),
+            show_clock: true,
+            show_elapsed: true,
+            elapsed_started_at_ms: None,
+            show_ticker_bar: true,
+            ticker_items: default_ticker_items(),
+            ticker_speed_sec: default_ticker_speed(),
+            accent_color: default_deck_accent(),
+        }
+    }
+}
+
+/// ステージタイマーの動作モード
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StageTimerMode {
+    Countdown,
+    Stopwatch,
+    Pomodoro,
+}
+
+/// ステージタイマー＆達成ゲージの現在状態（/overlay/timer）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StageTimerState {
+    #[serde(default = "default_timer_mode")]
+    pub mode: StageTimerMode,
+    #[serde(default = "default_timer_label")]
+    pub label: String,
+    #[serde(default)]
+    pub is_running: bool,
+    /// 実行開始時の UTC ミリ秒（一時停止中は None）
+    #[serde(default)]
+    pub started_at_ms: Option<i64>,
+    /// 一時停止までに積み上がった経過ミリ秒
+    #[serde(default)]
+    pub accumulated_ms: i64,
+    /// カウントダウン目標秒数（既定: 30分）
+    #[serde(default = "default_timer_target_sec")]
+    pub target_duration_sec: u64,
+    /// ポモドーロ作業分数
+    #[serde(default = "default_pomodoro_work")]
+    pub pomodoro_work_min: u32,
+    /// ポモドーロ休憩分数
+    #[serde(default = "default_pomodoro_break")]
+    pub pomodoro_break_min: u32,
+    /// ポモドーロ現在休憩フェーズか
+    #[serde(default)]
+    pub pomodoro_is_break: bool,
+    /// ポモドーロ完了サイクル数
+    #[serde(default)]
+    pub pomodoro_cycle: u32,
+    /// 達成ゲージ（目標プログレスバー）を表示するか
+    #[serde(default = "default_true")]
+    pub goal_enabled: bool,
+    #[serde(default = "default_goal_label")]
+    pub goal_label: String,
+    #[serde(default)]
+    pub goal_current: i64,
+    #[serde(default = "default_goal_target")]
+    pub goal_target: i64,
+    #[serde(default = "default_goal_unit")]
+    pub goal_unit: String,
+    /// 達成ゲージの自動連動（"manual" | "comments" | "first_time"）
+    #[serde(default = "default_goal_auto_link")]
+    pub goal_auto_link: String,
+    #[serde(default = "default_deck_accent")]
+    pub accent_color: String,
+}
+
+fn default_timer_mode() -> StageTimerMode {
+    StageTimerMode::Countdown
+}
+fn default_timer_label() -> String {
+    "ステージタイマー".to_string()
+}
+fn default_timer_target_sec() -> u64 {
+    1800
+}
+fn default_pomodoro_work() -> u32 {
+    25
+}
+fn default_pomodoro_break() -> u32 {
+    5
+}
+fn default_goal_label() -> String {
+    "目標チャレンジ".to_string()
+}
+fn default_goal_target() -> i64 {
+    100
+}
+fn default_goal_unit() -> String {
+    "pt".to_string()
+}
+fn default_goal_auto_link() -> String {
+    "manual".to_string()
+}
+
+impl Default for StageTimerState {
+    fn default() -> Self {
+        Self {
+            mode: default_timer_mode(),
+            label: default_timer_label(),
+            is_running: false,
+            started_at_ms: None,
+            accumulated_ms: 0,
+            target_duration_sec: default_timer_target_sec(),
+            pomodoro_work_min: default_pomodoro_work(),
+            pomodoro_break_min: default_pomodoro_break(),
+            pomodoro_is_break: false,
+            pomodoro_cycle: 1,
+            goal_enabled: true,
+            goal_label: default_goal_label(),
+            goal_current: 0,
+            goal_target: default_goal_target(),
+            goal_unit: default_goal_unit(),
+            goal_auto_link: default_goal_auto_link(),
+            accent_color: default_deck_accent(),
+        }
+    }
+}
+
+/// ワンタップ SE パッドの 1 ボタン定義
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SoundPadItem {
+    pub id: String,
+    pub name: String,
+    /// `media_dir` に保存された音声ファイル名
+    pub stored_file_name: String,
+    pub original_file_name: String,
+    #[serde(default = "default_sound_pad_volume")]
+    pub volume: u32,
+    #[serde(default = "default_deck_accent")]
+    pub color: String,
+    #[serde(default = "default_sound_pad_category")]
+    pub category: String,
+}
+
+fn default_sound_pad_volume() -> u32 {
+    85
+}
+fn default_sound_pad_category() -> String {
+    "効果音".to_string()
+}
+
+// ============================================================================
+// パック3: ステージ企画（クレジットロール / 歌枠セットリスト / トピックルーレット＆ミニゲーム）
+// ============================================================================
+
+/// クレジットロールの 1 セクション
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreditsSection {
+    pub heading: String,
+    pub entries: Vec<String>,
+}
+
+/// クレジットロール（エンドロール自動生成）の状態（/overlay/credits）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreditsRollState {
+    #[serde(default = "default_credits_title")]
+    pub title: String,
+    #[serde(default = "default_credits_subtitle")]
+    pub subtitle: String,
+    #[serde(default)]
+    pub host_name: String,
+    #[serde(default = "default_credits_ending")]
+    pub ending_message: String,
+    /// スクロール完了までの秒数 (10..=180)
+    #[serde(default = "default_credits_duration")]
+    pub scroll_duration_sec: u32,
+    #[serde(default)]
+    pub is_playing: bool,
+    /// 再生開始ごとに増えるシーケンス番号（先頭からのリスタート検知用）
+    #[serde(default)]
+    pub playback_seq: u64,
+    #[serde(default = "default_true")]
+    pub include_superchat: bool,
+    #[serde(default = "default_true")]
+    pub include_members: bool,
+    #[serde(default = "default_true")]
+    pub include_first_time: bool,
+    #[serde(default = "default_true")]
+    pub include_commenters: bool,
+    #[serde(default)]
+    pub sections: Vec<CreditsSection>,
+}
+
+fn default_credits_title() -> String {
+    "SPECIAL THANKS".to_string()
+}
+fn default_credits_subtitle() -> String {
+    "本日のご視聴ありがとうございました！".to_string()
+}
+fn default_credits_ending() -> String {
+    "また次回の配信でお会いしましょう！".to_string()
+}
+fn default_credits_duration() -> u32 {
+    35
+}
+
+impl Default for CreditsRollState {
+    fn default() -> Self {
+        Self {
+            title: default_credits_title(),
+            subtitle: default_credits_subtitle(),
+            host_name: String::new(),
+            ending_message: default_credits_ending(),
+            scroll_duration_sec: default_credits_duration(),
+            is_playing: false,
+            playback_seq: 0,
+            include_superchat: true,
+            include_members: true,
+            include_first_time: true,
+            include_commenters: true,
+            sections: Vec::new(),
+        }
+    }
+}
+
+/// 歌枠セットリストの 1 曲情報
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetlistSong {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub artist: String,
+    #[serde(default)]
+    pub requester: String,
+    #[serde(default)]
+    pub added_at_ms: i64,
+}
+
+/// 歌枠セットリストボードの状態（/overlay/setlist）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetlistState {
+    #[serde(default = "default_setlist_title")]
+    pub board_title: String,
+    #[serde(default)]
+    pub current_song: Option<SetlistSong>,
+    #[serde(default)]
+    pub sung_songs: Vec<SetlistSong>,
+    #[serde(default)]
+    pub requests: Vec<SetlistSong>,
+    /// コメント欄の `!req 曲名` / `!リクエスト 曲名` を自動取り込みするか
+    #[serde(default = "default_true")]
+    pub accept_chat_requests: bool,
+    #[serde(default = "default_setlist_prefix")]
+    pub request_prefix: String,
+    #[serde(default = "default_setlist_max_req")]
+    pub max_requests: u32,
+    #[serde(default = "default_true")]
+    pub show_requests_on_overlay: bool,
+    #[serde(default = "default_setlist_accent")]
+    pub accent_color: String,
+}
+
+fn default_setlist_title() -> String {
+    "LIVE SETLIST".to_string()
+}
+fn default_setlist_prefix() -> String {
+    "!req".to_string()
+}
+fn default_setlist_max_req() -> u32 {
+    30
+}
+fn default_setlist_accent() -> String {
+    "#EC4899".to_string()
+}
+
+impl Default for SetlistState {
+    fn default() -> Self {
+        Self {
+            board_title: default_setlist_title(),
+            current_song: None,
+            sung_songs: Vec::new(),
+            requests: Vec::new(),
+            accept_chat_requests: true,
+            request_prefix: default_setlist_prefix(),
+            max_requests: default_setlist_max_req(),
+            show_requests_on_overlay: true,
+            accent_color: default_setlist_accent(),
+        }
+    }
+}
+
+/// トピックルーレットの直近抽選結果
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RouletteSpinResult {
+    pub spin_id: u64,
+    pub winner: String,
+    pub winner_index: u32,
+    pub items_snapshot: Vec<String>,
+    pub spun_at_ms: i64,
+}
+
+/// チャットミニゲーム（おみくじ・ダイス・じゃんけん）の実行結果
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MiniGameResult {
+    pub id: String,
+    /// "omikuji" | "dice" | "janken"
+    pub game_kind: String,
+    pub user_name: String,
+    pub user_icon_url: String,
+    pub headline: String,
+    pub detail: String,
+    pub accent_color: String,
+    pub created_at_ms: i64,
+}
+
+/// トピックルーレット＆チャットミニゲームの状態（/overlay/arcade）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StageArcadeState {
+    #[serde(default = "default_roulette_title")]
+    pub roulette_title: String,
+    #[serde(default = "default_roulette_items")]
+    pub roulette_items: Vec<String>,
+    #[serde(default)]
+    pub last_roulette: Option<RouletteSpinResult>,
+    #[serde(default = "default_true")]
+    pub minigame_enabled: bool,
+    #[serde(default = "default_true")]
+    pub allow_omikuji: bool,
+    #[serde(default = "default_true")]
+    pub allow_dice: bool,
+    #[serde(default = "default_true")]
+    pub allow_janken: bool,
+    #[serde(default = "default_minigame_cooldown")]
+    pub cooldown_sec: u32,
+    #[serde(default)]
+    pub recent_results: Vec<MiniGameResult>,
+}
+
+fn default_roulette_title() -> String {
+    "トークテーマ抽選".to_string()
+}
+fn default_roulette_items() -> Vec<String> {
+    vec![
+        "最近ハマっているもの".to_string(),
+        "リスナーへの逆質問コーナー".to_string(),
+        "おすすめの食べ物・コンビニ新作".to_string(),
+        "今年やりたいチャレンジ".to_string(),
+        "思い出に残っているゲーム・作品".to_string(),
+        "ちょっとした失敗談・笑い話".to_string(),
+    ]
+}
+fn default_minigame_cooldown() -> u32 {
+    5
+}
+
+impl Default for StageArcadeState {
+    fn default() -> Self {
+        Self {
+            roulette_title: default_roulette_title(),
+            roulette_items: default_roulette_items(),
+            last_roulette: None,
+            minigame_enabled: true,
+            allow_omikuji: true,
+            allow_dice: true,
+            allow_janken: true,
+            cooldown_sec: default_minigame_cooldown(),
+            recent_results: Vec::new(),
         }
     }
 }

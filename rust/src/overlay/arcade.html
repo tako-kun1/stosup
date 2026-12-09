@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Stosup トピックルーレット＆ミニゲーム</title>
+<link rel="icon" href="/favicon.ico" />
+<script src="/overlay/stosup-overlay.js"></script>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%;
+    height: 100%;
+    background: transparent !important;
+    overflow: hidden;
+    font-family: var(--font-family, "BIZ UDPGothic", "Yu Gothic UI", "Meiryo", sans-serif);
+    -webkit-font-smoothing: antialiased;
+  }
+  .layout {
+    width: 100%;
+    height: 100%;
+    padding: 20px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 16px;
+  }
+  .roulette-card {
+    align-self: center;
+    width: 560px;
+    max-width: 100%;
+    background: rgba(15, 18, 26, 0.94);
+    border: 2px solid rgba(56, 189, 248, 0.55);
+    border-radius: 14px;
+    padding: 18px 22px;
+    color: #ffffff;
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.48);
+    text-align: center;
+    opacity: 0;
+    transform: translateY(-16px) scale(0.96);
+    transition: opacity 0.3s ease, transform 0.35s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .roulette-card.visible {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  .roulette-title {
+    font-size: 12px;
+    font-weight: 900;
+    letter-spacing: 0.16em;
+    color: #38bdf8;
+    margin-bottom: 8px;
+  }
+  .roulette-slot {
+    font-size: 30px;
+    font-weight: 900;
+    line-height: 1.35;
+    padding: 14px 16px;
+    border-radius: 10px;
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    color: #fde68a;
+    min-height: 70px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .roulette-slot.locked {
+    border-color: #fbbf24;
+    background: linear-gradient(135deg, rgba(251, 191, 36, 0.2), rgba(56, 189, 248, 0.16));
+    color: #ffffff;
+    animation: popWin 0.4s cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+  @keyframes popWin {
+    0% { transform: scale(0.9); }
+    60% { transform: scale(1.04); }
+    100% { transform: scale(1); }
+  }
+  .minigame-feed {
+    align-self: flex-end;
+    width: 420px;
+    max-width: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .mg-card {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    background: rgba(15, 18, 26, 0.93);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-left: 5px solid var(--mg-accent, #38bdf8);
+    border-radius: 10px;
+    padding: 10px 14px;
+    color: #f8fafc;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+    animation: slideIn 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  @keyframes slideIn {
+    from { opacity: 0; transform: translateX(24px); }
+    to { opacity: 1; transform: translateX(0); }
+  }
+  .mg-avatar {
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    object-fit: cover;
+    border: 2px solid var(--mg-accent, #38bdf8);
+    flex-shrink: 0;
+  }
+  .mg-body {
+    flex: 1;
+    min-width: 0;
+  }
+  .mg-user {
+    font-size: 12px;
+    font-weight: 800;
+    color: #cbd5e1;
+    margin-bottom: 2px;
+  }
+  .mg-head {
+    font-size: 18px;
+    font-weight: 900;
+    color: #ffffff;
+    line-height: 1.25;
+  }
+  .mg-detail {
+    font-size: 13px;
+    color: #94a3b8;
+    margin-top: 2px;
+    word-break: break-word;
+  }
+</style>
+</head>
+<body>
+  <div class="layout">
+    <div class="roulette-card" id="rouletteCard">
+      <div class="roulette-title" id="rouletteTitle">トークテーマ抽選</div>
+      <div class="roulette-slot" id="rouletteSlot"></div>
+    </div>
+    <div class="minigame-feed" id="mgFeed"></div>
+  </div>
+<script>
+  let state = {
+    roulette_title: 'トークテーマ抽選',
+    last_roulette: null,
+    recent_results: []
+  };
+  let lastSpinId = 0;
+  let spinTimer = null;
+
+  const rouletteCardEl = document.getElementById('rouletteCard');
+  const rouletteTitleEl = document.getElementById('rouletteTitle');
+  const rouletteSlotEl = document.getElementById('rouletteSlot');
+  const mgFeedEl = document.getElementById('mgFeed');
+
+  function animateRoulette(result) {
+    if (spinTimer) {
+      clearInterval(spinTimer);
+      spinTimer = null;
+    }
+    rouletteTitleEl.textContent = state.roulette_title || 'トークテーマ抽選';
+    if (!result) {
+      rouletteCardEl.classList.remove('visible');
+      return;
+    }
+    rouletteCardEl.classList.add('visible');
+    const items = (result.items_snapshot && result.items_snapshot.length > 0)
+      ? result.items_snapshot
+      : [result.winner];
+
+    if (result.spin_id === lastSpinId) {
+      rouletteSlotEl.classList.add('locked');
+      rouletteSlotEl.textContent = result.winner;
+      return;
+    }
+    lastSpinId = result.spin_id;
+    rouletteSlotEl.classList.remove('locked');
+    let ticks = 0;
+    const totalTicks = 20;
+    spinTimer = setInterval(() => {
+      ticks += 1;
+      if (ticks >= totalTicks) {
+        clearInterval(spinTimer);
+        spinTimer = null;
+        rouletteSlotEl.textContent = result.winner;
+        rouletteSlotEl.classList.add('locked');
+        return;
+      }
+      rouletteSlotEl.textContent = items[ticks % items.length];
+    }, 75);
+  }
+
+  function renderMiniGames() {
+    mgFeedEl.innerHTML = '';
+    const list = (state.recent_results || []).slice(0, 4);
+    for (const r of list) {
+      const card = document.createElement('div');
+      card.className = 'mg-card';
+      card.style.setProperty('--mg-accent', StosupOverlay.safeCssColor(r.accent_color, '#38BDF8'));
+
+      const img = document.createElement('img');
+      img.className = 'mg-avatar';
+      StosupOverlay.applyAvatarImg(img, r.user_icon_url, r.user_name);
+      card.appendChild(img);
+
+      const body = document.createElement('div');
+      body.className = 'mg-body';
+      const user = document.createElement('div');
+      user.className = 'mg-user';
+      user.textContent = r.user_name || '';
+      const head = document.createElement('div');
+      head.className = 'mg-head';
+      head.textContent = r.headline || '';
+      const detail = document.createElement('div');
+      detail.className = 'mg-detail';
+      detail.textContent = r.detail || '';
+      body.appendChild(user);
+      body.appendChild(head);
+      body.appendChild(detail);
+      card.appendChild(body);
+      mgFeedEl.appendChild(card);
+    }
+  }
+
+  function renderAll() {
+    animateRoulette(state.last_roulette);
+    renderMiniGames();
+  }
+
+  function handleWsMessage(data) {
+    if (data.type === 'snapshot') {
+      if (data.stage_arcade) state = Object.assign(state, data.stage_arcade);
+      if (state.last_roulette) lastSpinId = state.last_roulette.spin_id;
+      renderAll();
+    } else if (data.type === 'stage_arcade') {
+      if (data.arcade) state = Object.assign(state, data.arcade);
+      renderAll();
+    }
+  }
+
+  renderAll();
+  StosupOverlay.connectWebSocket('arcade', handleWsMessage);
+</script>
+</body>
+</html>

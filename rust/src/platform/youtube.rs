@@ -28,6 +28,23 @@ static RE_CANONICAL_VID: Lazy<Regex> = Lazy::new(|| {
 });
 static RE_VIDEO_ID: Lazy<Regex> =
     Lazy::new(|| Regex::new(r#""videoId"\s*:\s*"([A-Za-z0-9_-]{11})""#).unwrap());
+/// 配信ページ内の配信者チャンネル ID（meta itemprop → videoDetails → microformat の順で探す）
+static RE_OWNER_CHANNEL_PATTERNS: Lazy<[Regex; 3]> = Lazy::new(|| {
+    [
+        Regex::new(r#"<meta itemprop="channelId" content="(UC[A-Za-z0-9_-]{22})""#).unwrap(),
+        Regex::new(r#""videoDetails"\s*:\s*\{"videoId"\s*:\s*"[^"]+"[^{}]*?"channelId"\s*:\s*"(UC[A-Za-z0-9_-]{22})""#)
+            .unwrap(),
+        Regex::new(r#""externalChannelId"\s*:\s*"(UC[A-Za-z0-9_-]{22})""#).unwrap(),
+    ]
+});
+/// チャンネルページ内のチャンネル ID（canonical → externalId の順で探す）
+static RE_CHANNEL_PAGE_ID_PATTERNS: Lazy<[Regex; 2]> = Lazy::new(|| {
+    [
+        Regex::new(r#"<link rel="canonical" href="https://www\.youtube\.com/channel/(UC[A-Za-z0-9_-]{22})""#)
+            .unwrap(),
+        Regex::new(r#""externalId"\s*:\s*"(UC[A-Za-z0-9_-]{22})""#).unwrap(),
+    ]
+});
 static RE_TITLE: Lazy<Regex> = Lazy::new(|| Regex::new(r#"<title>(.*?)</title>"#).unwrap());
 static RE_API_KEY: Lazy<Regex> =
     Lazy::new(|| Regex::new(r#""INNERTUBE_API_KEY"\s*:\s*"([^"]+)""#).unwrap());
@@ -45,6 +62,44 @@ static RE_CONT_PATTERNS: Lazy<[Regex; 3]> = Lazy::new(|| {
             .unwrap(),
     ]
 });
+
+/// InnerTube ポーリングの最短間隔（コメント流入中）
+const INNERTUBE_POLL_MIN_MS: u64 = 500;
+/// コメントが途切れたときに広げる最長間隔
+const INNERTUBE_POLL_IDLE_MAX_MS: u64 = 2_000;
+/// HTTP 429 を受けた後に適用する最短間隔と、その適用時間
+const INNERTUBE_RATE_LIMIT_FLOOR_MS: u64 = 2_000;
+const INNERTUBE_RATE_LIMIT_COOLDOWN: Duration = Duration::from_secs(60);
+
+/// YouTube 側からアクセス制限（HTTP 429）を受けたことを示すエラー
+#[derive(Debug)]
+struct InnerTubeRateLimited;
+
+impl std::fmt::Display for InnerTubeRateLimited {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "InnerTube HTTP エラー: 429 Too Many Requests（アクセス制限）")
+    }
+}
+
+impl std::error::Error for InnerTubeRateLimited {}
+
+/// 次の InnerTube ポーリングまでの待機時間（ミリ秒）。
+/// YouTube が返す timeoutMs（invalidation 型では通常 10 秒前後の「プッシュ通知が無い場合の保険値」）は使わず、
+/// コメント流入中は 0.5 秒、空応答が続くと段階的に最大 2 秒まで広げる。429 後のクールダウン中は 2 秒以上。
+fn innertube_poll_interval_ms(empty_streak: u32, rate_limit_cooling: bool) -> u64 {
+    let base = match empty_streak {
+        0..=3 => INNERTUBE_POLL_MIN_MS,
+        4..=5 => 750,
+        6..=7 => 1_000,
+        8..=9 => 1_500,
+        _ => INNERTUBE_POLL_IDLE_MAX_MS,
+    };
+    if rate_limit_cooling {
+        base.max(INNERTUBE_RATE_LIMIT_FLOOR_MS)
+    } else {
+        base
+    }
+}
 
 /// FIFO 上限付き重複排除セット（長時間配信でのメモリ肥大化と全消去による再取得スパイクを両方防止）
 struct BoundedIdSet {
@@ -82,6 +137,48 @@ struct InnerTubeBootstrap {
     client_version: String,
     continuation: String,
     stream_title: String,
+    /// 配信者のチャンネル ID（取得できなかった場合は None）
+    owner_channel_id: Option<String>,
+}
+
+fn first_capture(patterns: &[Regex], html: &str) -> Option<String> {
+    patterns.iter().find_map(|re| {
+        re.captures(html)
+            .and_then(|c| c.get(1))
+            .map(|m| m.as_str().to_string())
+    })
+}
+
+/// 配信ページ HTML から配信者のチャンネル ID を取り出す
+fn extract_owner_channel_id(html: &str) -> Option<String> {
+    first_capture(&*RE_OWNER_CHANNEL_PATTERNS, html)
+}
+
+/// 自分のチャンネル設定用: チャンネル URL / @ハンドル / UC… からチャンネル ID（UC…）を解決する
+pub async fn resolve_youtube_channel_id(input: &str) -> Result<String> {
+    match crate::platform::parse_youtube_owner_input(input)? {
+        crate::platform::YouTubeOwnerInput::ChannelId(id) => Ok(id),
+        crate::platform::YouTubeOwnerInput::ChannelPageUrl(url) => {
+            let client = reqwest::Client::builder()
+                .https_only(true)
+                .user_agent(USER_AGENT)
+                .timeout(Duration::from_secs(15))
+                .build()?;
+            let html = client
+                .get(&url)
+                .header("Accept-Language", "ja-JP,ja;q=0.9,en-US;q=0.8")
+                .send()
+                .await
+                .context("YouTube チャンネルページの取得に失敗しました")?
+                .error_for_status()
+                .context("YouTube チャンネルが見つかりませんでした（URL・@ハンドルをご確認ください）")?
+                .text()
+                .await?;
+            first_capture(&*RE_CHANNEL_PAGE_ID_PATTERNS, &html).ok_or_else(|| {
+                anyhow!("YouTube チャンネル ID を取得できませんでした（URL・@ハンドルをご確認ください）")
+            })
+        }
+    }
 }
 
 /// チャンネル URL / @ハンドル / 動画 URL から現在のライブ配信または待機枠の video_id を解決する
@@ -175,7 +272,7 @@ pub async fn connect_youtube_innertube(
     let mut live_chat_id = None;
     let mut can_post_chat = false;
     if let Ok(token) = youtube_oauth::get_valid_access_token(Arc::clone(&db)).await {
-        if let Ok((cid, _)) = fetch_live_chat_id_via_api(&client, &token, video_id).await {
+        if let Ok((cid, _, _)) = fetch_live_chat_id_via_api(&client, &token, video_id).await {
             live_chat_id = Some(cid);
             can_post_chat = true;
         }
@@ -183,6 +280,7 @@ pub async fn connect_youtube_innertube(
 
     let (cancel_tx, mut cancel_rx) = watch::channel(false);
     let stream_title = bootstrap.stream_title.clone();
+    let owner_channel_ids: Vec<String> = bootstrap.owner_channel_id.clone().into_iter().collect();
     let video_id_owned = video_id.to_string();
 
     tokio::spawn(async move {
@@ -191,6 +289,8 @@ pub async fn connect_youtube_innertube(
         let mut continuation = bootstrap.continuation;
         let mut seen_ids = BoundedIdSet::new(15_000);
         let mut consecutive_errors = 0u32;
+        let mut empty_streak = 0u32;
+        let mut rate_limited_until: Option<tokio::time::Instant> = None;
         const MAX_RECONNECT_ATTEMPTS: u32 = 10;
 
         loop {
@@ -199,10 +299,15 @@ pub async fn connect_youtube_innertube(
             }
 
             match poll_innertube_chat(&client, &api_key, &client_version, &continuation).await {
-                Ok((comments, next_cont, timeout_ms)) => {
+                Ok((comments, next_cont, _server_timeout_ms)) => {
                     if consecutive_errors > 0 {
                         consecutive_errors = 0;
                         on_status(ConnectionStatus::Connected, 0, None);
+                    }
+                    if comments.is_empty() {
+                        empty_streak = empty_streak.saturating_add(1);
+                    } else {
+                        empty_streak = 0;
                     }
                     for c in comments {
                         if seen_ids.insert(c.id.clone()) {
@@ -222,13 +327,24 @@ pub async fn connect_youtube_innertube(
                         }
                     }
 
-                    let wait = Duration::from_millis(timeout_ms.clamp(800, 10_000));
+                    let cooling = rate_limited_until
+                        .is_some_and(|until| tokio::time::Instant::now() < until);
+                    if !cooling {
+                        rate_limited_until = None;
+                    }
+                    let wait =
+                        Duration::from_millis(innertube_poll_interval_ms(empty_streak, cooling));
                     tokio::select! {
                         _ = tokio::time::sleep(wait) => {}
                         _ = cancel_rx.changed() => { break; }
                     }
                 }
                 Err(e) => {
+                    if e.downcast_ref::<InnerTubeRateLimited>().is_some() {
+                        // アクセス制限後はしばらく間隔を広げ、0.5 秒間隔への即復帰で再び制限されるのを防ぐ
+                        rate_limited_until =
+                            Some(tokio::time::Instant::now() + INNERTUBE_RATE_LIMIT_COOLDOWN);
+                    }
                     consecutive_errors += 1;
                     if consecutive_errors > MAX_RECONNECT_ATTEMPTS {
                         let msg = format!(
@@ -282,6 +398,8 @@ pub async fn connect_youtube_innertube(
         live_chat_id,
         can_post_chat,
         cancel_tx,
+        owner_channel_ids,
+        is_other_channel: false,
     })
 }
 
@@ -299,7 +417,7 @@ pub async fn connect_youtube_data_api(
         .build()?;
 
     let token = youtube_oauth::get_valid_access_token(Arc::clone(&db)).await?;
-    let (live_chat_id, stream_title) =
+    let (live_chat_id, stream_title, owner_channel_id) =
         fetch_live_chat_id_via_api(&client, &token, video_id).await?;
 
     let (cancel_tx, mut cancel_rx) = watch::channel(false);
@@ -444,6 +562,8 @@ pub async fn connect_youtube_data_api(
         live_chat_id: Some(live_chat_id),
         can_post_chat: true,
         cancel_tx,
+        owner_channel_ids: owner_channel_id.into_iter().collect(),
+        is_other_channel: false,
     })
 }
 
@@ -496,7 +616,7 @@ pub async fn fetch_live_chat_id_via_api(
     client: &reqwest::Client,
     access_token: &str,
     video_id: &str,
-) -> Result<(String, String)> {
+) -> Result<(String, String, Option<String>)> {
     let resp = client
         .get("https://www.googleapis.com/youtube/v3/videos")
         .query(&[("part", "liveStreamingDetails,snippet"), ("id", video_id)])
@@ -525,7 +645,12 @@ pub async fn fetch_live_chat_id_via_api(
         })?
         .to_string();
 
-    Ok((live_chat_id, title))
+    let owner_channel_id = item["snippet"]["channelId"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+
+    Ok((live_chat_id, title, owner_channel_id))
 }
 
 async fn fetch_innertube_bootstrap(
@@ -593,11 +718,14 @@ async fn fetch_innertube_bootstrap(
             anyhow!("ライブチャットの接続トークンを取得できませんでした（配信中でないか、チャットが無効の可能性があります）")
         })?;
 
+    let owner_channel_id = extract_owner_channel_id(&html);
+
     Ok(InnerTubeBootstrap {
         api_key,
         client_version,
         continuation,
         stream_title,
+        owner_channel_id,
     })
 }
 
@@ -636,6 +764,9 @@ async fn poll_innertube_chat(
     });
 
     let resp = client.post(&endpoint).json(&body).send().await?;
+    if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        return Err(InnerTubeRateLimited.into());
+    }
     if !resp.status().is_success() {
         return Err(anyhow!("InnerTube HTTP エラー: {}", resp.status()));
     }
@@ -806,6 +937,7 @@ fn parse_innertube_text_renderer(renderer: &Value) -> Option<RawIncomingComment>
     }
 
     Some(RawIncomingComment {
+        from_other_channel: false,
         id: meta.id,
         platform: PlatformKind::YouTube,
         user_id: meta.user_id,
@@ -844,6 +976,7 @@ fn parse_innertube_paid_message_renderer(renderer: &Value) -> Option<RawIncoming
     let amount_micros = estimate_amount_micros(&amount_display);
 
     Some(RawIncomingComment {
+        from_other_channel: false,
         id: meta.id,
         platform: PlatformKind::YouTube,
         user_id: meta.user_id,
@@ -912,6 +1045,7 @@ fn parse_innertube_paid_sticker_renderer(renderer: &Value) -> Option<RawIncoming
     let amount_micros = estimate_amount_micros(&amount_display);
 
     Some(RawIncomingComment {
+        from_other_channel: false,
         id: meta.id,
         platform: PlatformKind::YouTube,
         user_id: meta.user_id,
@@ -958,6 +1092,7 @@ fn parse_innertube_membership_renderer(renderer: &Value) -> Option<RawIncomingCo
     };
 
     Some(RawIncomingComment {
+        from_other_channel: false,
         id: meta.id,
         platform: PlatformKind::YouTube,
         user_id: meta.user_id,
@@ -1007,6 +1142,7 @@ fn parse_innertube_gift_renderer(renderer: &Value) -> Option<RawIncomingComment>
     };
 
     Some(RawIncomingComment {
+        from_other_channel: false,
         id,
         platform: PlatformKind::YouTube,
         user_id,
@@ -1231,6 +1367,7 @@ fn parse_data_api_message(item: &Value) -> Option<RawIncomingComment> {
     }
 
     Some(RawIncomingComment {
+        from_other_channel: false,
         id,
         platform: PlatformKind::YouTube,
         user_id,
@@ -1260,6 +1397,22 @@ fn parse_data_api_message(item: &Value) -> Option<RawIncomingComment> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn test_innertube_poll_interval() {
+        // コメント流入中・空応答が少し続く程度なら 0.5 秒
+        assert_eq!(innertube_poll_interval_ms(0, false), 500);
+        assert_eq!(innertube_poll_interval_ms(3, false), 500);
+        // 空応答が続くと段階的に広げ、最大 2 秒
+        assert_eq!(innertube_poll_interval_ms(4, false), 750);
+        assert_eq!(innertube_poll_interval_ms(8, false), 1_500);
+        assert_eq!(innertube_poll_interval_ms(100, false), 2_000);
+        // 429 後のクールダウン中は 2 秒以上
+        assert_eq!(innertube_poll_interval_ms(0, true), 2_000);
+        // 429 は専用エラーとして判別できる
+        let e: anyhow::Error = InnerTubeRateLimited.into();
+        assert!(e.downcast_ref::<InnerTubeRateLimited>().is_some());
+    }
+
     use super::*;
 
     #[test]

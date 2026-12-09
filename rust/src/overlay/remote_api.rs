@@ -941,6 +941,7 @@ pub async fn remote_action_handler(
             match list.into_iter().find(|it| it.id == id) {
                 Some(it) => {
                     let item = crate::models::CommentItem {
+                        from_other_channel: false,
                         id: it.id,
                         session_id: it.session_id,
                         platform: it.platform,

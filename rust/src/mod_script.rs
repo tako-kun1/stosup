@@ -1315,6 +1315,7 @@ mod tests {
 
     fn make_comment(msg: &str) -> CommentItem {
         CommentItem {
+            from_other_channel: false,
             id: "c1".to_string(),
             session_id: "s1".to_string(),
             platform: PlatformKind::Demo,

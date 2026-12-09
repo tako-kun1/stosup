@@ -7,7 +7,7 @@ use std::time::Duration;
 use anyhow::{anyhow, Result};
 use chrono::Utc;
 use once_cell::sync::OnceCell;
-use tokio::sync::{broadcast, mpsc, Mutex, RwLock, Semaphore};
+use tokio::sync::{broadcast, mpsc, oneshot, Mutex, RwLock, Semaphore};
 
 use crate::backup;
 use crate::db::Database;
@@ -18,38 +18,76 @@ use crate::engine::media_reaction::{
 use crate::engine::ng_word;
 use crate::engine::poll::PollRuntime;
 use crate::engine::queue::QueueRuntime;
-use crate::engine::{counter, highlight, lottery, matches_pattern};
+use crate::engine::{counter, highlight, lottery, matches_pattern, stage_tools};
 use crate::hotkeys::HotkeyManager;
 use crate::license;
 use crate::media;
 use crate::mod_script::{ModScriptAction, ModScriptRuntime};
 use crate::models::{
-    AppEvent, AutomationActionKind, BackupExportResult, BackupImportResult, CommentItem,
-    CommentLotteryConfig, CommentLotteryState, ConnectionHistoryItem, ConnectionMode,
-    ConnectionStateDto, ConnectionStatus, FeatureFlags, FirstTimeCounterConfig,
+    ActiveStreamConnection, AppEvent, AutomationActionKind, BackupExportResult, BackupImportResult,
+    CommentItem, CommentLotteryConfig, CommentLotteryState, ConnectionHistoryItem, ConnectionMode,
+    ConnectionStateDto, ConnectionStatus, CreditsRollState, FeatureFlags, FirstTimeCounterConfig,
     FirstTimeCounterState, FirstTimeUser, HighlightRule, HotkeyBinding, InstalledMod,
     LotteryResult, LotteryWinner, MatchMode, MediaAnimationKind, MediaEffectType,
     MediaKind, MediaPosition, MediaReactionConfig, MediaReactionRule, MediaTriggerEvent,
     MessageRun, MessageRunKind, ModSavedState, ModScriptLogEntry, MonetizationEventKind,
-    MonetizationItem, NgWordRule, ObsActionType, ObsAutomationRule, ObsTriggerType, ObsWsConfig,
-    ObsWsStatus, OnAirReportDto, OverlayClientStats, OverlayConfig, PickedCommentState,
-    PlatformKind, PollConfig, PollState, QueueConfig, QueueEntryStatus, QueueState,
-    RawIncomingComment, ReleaseNotesInfo, RemoteAccessConfig, RemoteAccessStatus,
-    ResolvedYouTubeLive, SavedChannelItem, StreamProfile, StreamProfileSummary,
-    StreamSessionSummary, UiPreferences, UserLotteryRequest, UserRecord, WordCounterConfig,
+    MonetizationItem, NgWordRule, ObsActionType, OwnChannelConfig, ObsAutomationRule, ObsTriggerType, ObsWsConfig,
+    ObsWsStatus, OnAirReportDto, OnAirTickerConfig, OverlayClientStats, OverlayConfig,
+    PickedCommentState, PlatformKind, PollConfig, PollState, QueueConfig, QueueEntryStatus,
+    QueueState, RawIncomingComment, ReleaseNotesInfo, RemoteAccessConfig, RemoteAccessStatus,
+    ResolvedYouTubeLive, SavedChannelItem, SetlistSong, SetlistState, SoundPadItem,
+    StageArcadeState, StageTimerState, StreamProfile, StreamProfileSummary, StreamSessionSummary,
+    TwitCastingAuthStatus, UiPreferences, UserLotteryRequest, UserRecord, WordCounterConfig,
 };
 use crate::mods;
 use crate::obs_ws::{ObsIncomingEvent, ObsWsManager};
 use crate::overlay::{
     start_overlay_server, start_overlay_server_with_retry, OverlayServerHandle, OverlaySharedState,
 };
-use crate::platform::{demo, youtube, youtube_oauth, ProviderConnection};
+use crate::platform::{demo, niconico, twitcasting, twitch, youtube, youtube_oauth, ProviderConnection};
 use crate::profile;
 use crate::remote;
 use crate::report;
 use crate::updater;
 
 static RUNTIME: OnceCell<Arc<AppRuntime>> = OnceCell::new();
+
+const MAX_SIMULTANEOUS_STREAMS: usize = 6;
+
+pub struct ExtraProviderSlot {
+    pub provider: ProviderConnection,
+    pub info: ActiveStreamConnection,
+    pub slot_gen: u64,
+}
+
+pub fn make_connection_id(platform: PlatformKind, stream_id: &str) -> String {
+    format!("{}:{}", platform.as_str(), stream_id)
+}
+
+/// URL や ID からマルチ接続時のプラットフォーム／モードを自動判定する
+/// 入力リンクから接続方式を決定する。リンクのドメイン・ID形式から判別できる場合はそれを優先し、
+/// 判別できない場合のみ `selected` を使う（同一サイト内の方式差 = ツイキャス API/公開 は `selected` を尊重）
+pub fn resolve_multistream_mode(input: &str, selected: ConnectionMode) -> ConnectionMode {
+    match crate::platform::detect_platform_from_input(input) {
+        Some(PlatformKind::Twitch) => ConnectionMode::TwitchIrc,
+        Some(PlatformKind::Niconico) => ConnectionMode::NiconicoLive,
+        Some(PlatformKind::TwitCasting) => {
+            if selected == ConnectionMode::TwitCastingApi {
+                ConnectionMode::TwitCastingApi
+            } else {
+                ConnectionMode::TwitCastingPublic
+            }
+        }
+        Some(PlatformKind::YouTube) => {
+            if selected == ConnectionMode::YouTubeDataApi {
+                ConnectionMode::YouTubeDataApi
+            } else {
+                ConnectionMode::YouTubeInnerTube
+            }
+        }
+        Some(PlatformKind::Demo) | None => selected,
+    }
+}
 
 pub struct AppRuntime {
     pub db: Arc<Mutex<Database>>,
@@ -68,7 +106,9 @@ pub struct AppRuntime {
     pub feature_flags: RwLock<FeatureFlags>,
     pub connection_state: RwLock<ConnectionStateDto>,
     pub connection_gen: AtomicU64,
+    pub extra_slot_gen: AtomicU64,
     pub active_provider: Mutex<Option<ProviderConnection>>,
+    pub extra_providers: Mutex<HashMap<String, ExtraProviderSlot>>,
     pub recent_comments: RwLock<VecDeque<CommentItem>>,
     pub user_lottery_won_ids: Mutex<HashSet<String>>,
     pub comment_lottery: Mutex<CommentLotteryState>,
@@ -96,6 +136,14 @@ pub struct AppRuntime {
     pub diag_log: Arc<DiagLogBuffer>,
     pub server_restart_count: AtomicU64,
     pub ui_preferences: RwLock<UiPreferences>,
+    pub on_air_ticker: Mutex<OnAirTickerConfig>,
+    pub stage_timer: Mutex<StageTimerState>,
+    pub sound_pads: Mutex<Vec<SoundPadItem>>,
+    pub credits_roll: Mutex<CreditsRollState>,
+    pub setlist: Mutex<SetlistState>,
+    pub stage_arcade: Mutex<StageArcadeState>,
+    pub minigame_cooldowns: Mutex<HashMap<String, i64>>,
+    pub read_comment_ids: RwLock<HashSet<String>>,
 }
 
 /// Windows ランナー (C++) と共有する `%APPDATA%\Stosup\window_state.ini` の `enabled` フラグを同期する
@@ -202,6 +250,13 @@ pub async fn initialize_runtime(after_update: bool) -> Result<Arc<AppRuntime>> {
     let initial_ui_prefs = db.get_ui_preferences()?;
     sync_window_state_ini(&data_dir, initial_ui_prefs.remember_window_bounds);
 
+    let initial_on_air_ticker = db.get_on_air_ticker_config().unwrap_or_default();
+    let initial_stage_timer = db.get_stage_timer_state().unwrap_or_default();
+    let initial_sound_pads = db.get_sound_pads().unwrap_or_default();
+    let initial_credits_roll = db.get_credits_roll_state().unwrap_or_default();
+    let initial_setlist = db.get_setlist_state().unwrap_or_default();
+    let initial_stage_arcade = db.get_stage_arcade_state().unwrap_or_default();
+
     let db_arc = Arc::new(Mutex::new(db));
     let overlay_state = Arc::new(OverlaySharedState::new(
         media_dir.clone(),
@@ -223,6 +278,19 @@ pub async fn initialize_runtime(after_update: bool) -> Result<Arc<AppRuntime>> {
         feature_flags.pickup_enabled,
     ));
     overlay_state.set_obs_overlay_enabled(feature_flags.obs_overlay_enabled);
+    overlay_state
+        .update_on_air_ticker(initial_on_air_ticker.clone())
+        .await;
+    overlay_state
+        .update_stage_timer(initial_stage_timer.clone())
+        .await;
+    overlay_state
+        .update_credits_roll(initial_credits_roll.clone())
+        .await;
+    overlay_state.update_setlist(initial_setlist.clone()).await;
+    overlay_state
+        .update_stage_arcade(initial_stage_arcade.clone())
+        .await;
     let (event_tx, _) = broadcast::channel::<AppEvent>(512);
     let (comment_tx, comment_rx) = mpsc::unbounded_channel::<RawIncomingComment>();
     let (obs_ws_event_tx, obs_ws_event_rx) = mpsc::unbounded_channel::<ObsIncomingEvent>();
@@ -301,7 +369,9 @@ pub async fn initialize_runtime(after_update: bool) -> Result<Arc<AppRuntime>> {
         feature_flags: RwLock::new(feature_flags),
         connection_state: RwLock::new(ConnectionStateDto::default()),
         connection_gen: AtomicU64::new(0),
+        extra_slot_gen: AtomicU64::new(0),
         active_provider: Mutex::new(None),
+        extra_providers: Mutex::new(HashMap::new()),
         recent_comments: RwLock::new(VecDeque::new()),
         user_lottery_won_ids: Mutex::new(HashSet::new()),
         comment_lottery: Mutex::new(CommentLotteryState::default()),
@@ -329,6 +399,14 @@ pub async fn initialize_runtime(after_update: bool) -> Result<Arc<AppRuntime>> {
         diag_log,
         server_restart_count: AtomicU64::new(0),
         ui_preferences: RwLock::new(initial_ui_prefs),
+        on_air_ticker: Mutex::new(initial_on_air_ticker),
+        stage_timer: Mutex::new(initial_stage_timer),
+        sound_pads: Mutex::new(initial_sound_pads),
+        credits_roll: Mutex::new(initial_credits_roll),
+        setlist: Mutex::new(initial_setlist),
+        stage_arcade: Mutex::new(initial_stage_arcade),
+        minigame_cooldowns: Mutex::new(HashMap::new()),
+        read_comment_ids: RwLock::new(HashSet::new()),
     });
 
     // バックグラウンドコメント処理ループを開始
@@ -439,6 +517,27 @@ fn spawn_hotkey_processor(
     });
 }
 
+/// 接続ごとのコメント中継を起動する。判定結果（他チャンネルなら true）を受け取るまでコメントを保留し、
+/// 受け取った後は `from_other_channel` を付けて `out` へ流す。判定の送信側が破棄されたら保留分ごと破棄する。
+fn spawn_channel_scoped_forwarder(
+    out: mpsc::UnboundedSender<RawIncomingComment>,
+) -> (crate::platform::IncomingCommentTx, oneshot::Sender<bool>) {
+    let (tx, mut rx) = mpsc::unbounded_channel::<RawIncomingComment>();
+    let (decision_tx, decision_rx) = oneshot::channel::<bool>();
+    tokio::spawn(async move {
+        let Ok(is_other) = decision_rx.await else {
+            return;
+        };
+        while let Some(mut c) = rx.recv().await {
+            c.from_other_channel = is_other;
+            if out.send(c).is_err() {
+                break;
+            }
+        }
+    });
+    (tx, decision_tx)
+}
+
 fn spawn_comment_processor(
     runtime: Arc<AppRuntime>,
     mut comment_rx: mpsc::UnboundedReceiver<RawIncomingComment>,
@@ -457,6 +556,159 @@ fn spawn_comment_processor(
 impl AppRuntime {
     pub fn emit(&self, ev: AppEvent) {
         let _ = self.event_tx.send(ev);
+    }
+
+    /// 他チャンネルの配信から取得したコメントをトークモニターへ表示する（それ以外の機能には一切反映しない）
+    async fn show_other_channel_comment(
+        &self,
+        raw: RawIncomingComment,
+        session_id: String,
+        flags: &FeatureFlags,
+        is_ng_masked: bool,
+    ) {
+        if !flags.comment_display_enabled {
+            return;
+        }
+        let item = CommentItem {
+            id: raw.id,
+            session_id,
+            platform: raw.platform,
+            user_id: raw.user_id,
+            user_name: raw.user_name,
+            user_icon_url: raw.user_icon_url,
+            user_memo: String::new(),
+            is_first_time: false,
+            message: raw.message,
+            message_runs: raw.message_runs,
+            timestamp_ms: raw.timestamp_ms,
+            is_owner: raw.is_owner,
+            is_moderator: raw.is_moderator,
+            is_member: raw.is_member,
+            is_banned: false,
+            is_ng_masked,
+            // OBS オーバーレイにも流さない
+            hidden_from_overlay: true,
+            highlight_rule_id: None,
+            bubble_bg_color: None,
+            bubble_text_color: None,
+            bubble_border_color: None,
+            event_kind: raw.event_kind,
+            amount_display: raw.amount_display,
+            event_accent_color: raw.tier_color,
+            from_other_channel: true,
+        };
+        {
+            let mut list = self.recent_comments.write().await;
+            list.push_back(item.clone());
+            while list.len() > 300 {
+                list.pop_front();
+            }
+        }
+        self.emit(AppEvent::comment_received(item));
+    }
+
+    /// 接続ごとのコメント送信口を作る。自分のチャンネルの配信か確定するまでコメントを保留し、
+    /// 確定後に `from_other_channel` を付けて本流へ流す（確定前のコメントが誤って各機能へ入るのを防ぐ）。
+    /// 接続に失敗して判定結果の送信側が破棄された場合は、保留分ごと破棄して終了する。
+    fn channel_scoped_comment_tx(&self) -> (crate::platform::IncomingCommentTx, oneshot::Sender<bool>) {
+        spawn_channel_scoped_forwarder(self.comment_tx.clone())
+    }
+
+    /// 接続確定後に自分のチャンネルの配信かを判定し、保留中のコメントを流し始める。他チャンネルなら true
+    async fn apply_channel_scope(
+        &self,
+        conn: &mut ProviderConnection,
+        decision: oneshot::Sender<bool>,
+    ) -> bool {
+        let cfg = self.get_own_channel_config().await;
+        let is_other =
+            !crate::platform::is_own_channel(conn.platform, &conn.owner_channel_ids, &cfg);
+        conn.is_other_channel = is_other;
+        let _ = decision.send(is_other);
+        if is_other {
+            self.emit(AppEvent::system_notice(
+                "info",
+                format!(
+                    "「{}」は自分のチャンネル以外の配信のため、コメントの取得・表示のみ行います（エールボックス等の機能には反映しません）",
+                    conn.stream_title
+                ),
+            ));
+        }
+        is_other
+    }
+
+    pub async fn get_own_channel_config(&self) -> OwnChannelConfig {
+        let db = self.db.lock().await;
+        db.get_own_channel_config().unwrap_or_default()
+    }
+
+    /// 自分のチャンネル設定を検証・正規化して保存する（YouTube はチャンネル ID を解決）。
+    /// 空欄のサイトは未登録として扱う。
+    pub async fn save_own_channel_config(
+        &self,
+        youtube: &str,
+        twitch_input: &str,
+        niconico_input: &str,
+        twitcasting_input: &str,
+    ) -> Result<OwnChannelConfig> {
+        let prev = self.get_own_channel_config().await;
+
+        let youtube_input = youtube.trim().to_string();
+        let youtube_channel_id = if youtube_input.is_empty() {
+            String::new()
+        } else if youtube_input == prev.youtube_input && !prev.youtube_channel_id.is_empty() {
+            prev.youtube_channel_id.clone()
+        } else {
+            youtube::resolve_youtube_channel_id(&youtube_input).await?
+        };
+        let twitch_login = if twitch_input.trim().is_empty() {
+            String::new()
+        } else {
+            crate::platform::extract_twitch_channel(twitch_input)?
+        };
+        let niconico_id = crate::platform::normalize_niconico_owner_id(niconico_input)?;
+        let twitcasting_user_id = if twitcasting_input.trim().is_empty() {
+            String::new()
+        } else {
+            crate::platform::extract_twitcasting_target(twitcasting_input)?
+                .user_id
+                .to_ascii_lowercase()
+        };
+
+        let cfg = OwnChannelConfig {
+            youtube_input,
+            youtube_channel_id,
+            twitch_login,
+            niconico_id,
+            twitcasting_user_id,
+            setup_prompted: true,
+        };
+        {
+            let db = self.db.lock().await;
+            db.set_own_channel_config(&cfg)?;
+        }
+        self.diag_log.record(
+            "info",
+            "connection",
+            "own_channels_saved",
+            format!(
+                "youtube={} twitch={} niconico={} twitcasting={}",
+                !cfg.youtube_channel_id.is_empty(),
+                !cfg.twitch_login.is_empty(),
+                !cfg.niconico_id.is_empty(),
+                !cfg.twitcasting_user_id.is_empty()
+            ),
+        );
+        Ok(cfg)
+    }
+
+    /// 初回起動時の「自分のチャンネル」案内を表示済みにする（スキップ時）
+    pub async fn mark_own_channel_setup_prompted(&self) -> Result<OwnChannelConfig> {
+        let mut cfg = self.get_own_channel_config().await;
+        cfg.setup_prompted = true;
+        let db = self.db.lock().await;
+        db.set_own_channel_config(&cfg)?;
+        Ok(cfg)
     }
 
     /// 受信した生コメントを各機能の ON/OFF 設定に応じて処理する
@@ -481,6 +733,13 @@ impl AppRuntime {
         };
 
         if ng_flags.drop_everywhere {
+            return Ok(());
+        }
+
+        // 自分のチャンネル以外の配信のコメントは取得・表示のみ（名簿・エールボックス・集計・OBS 等へは反映しない）
+        if raw.from_other_channel {
+            self.show_other_channel_comment(raw, session_id, &flags, ng_flags.masked)
+                .await;
             return Ok(());
         }
 
@@ -688,6 +947,7 @@ impl AppRuntime {
             .and_then(|r| highlight::evaluate_highlight(&raw.message, r));
 
         let item = CommentItem {
+            from_other_channel: false,
             id: raw.id,
             session_id,
             platform: raw.platform,
@@ -875,6 +1135,84 @@ impl AppRuntime {
         // MOD ロジックスクリプト（.rhai）のイベント評価
         self.evaluate_mod_scripts_for_comment(&item, raw.amount_micros, is_first_time)
             .await;
+
+        // ステージタイマー達成ゲージの自動連動（コメント数 / 初見数）
+        if !is_banned {
+            let timer_updated = {
+                let mut t = self.stage_timer.lock().await;
+                let should_inc = t.goal_enabled
+                    && (t.goal_auto_link == "comments"
+                        || (t.goal_auto_link == "first_time" && is_first_time));
+                if should_inc {
+                    stage_tools::adjust_goal_value(&mut t, 1);
+                    Some(t.clone())
+                } else {
+                    None
+                }
+            };
+            if let Some(t_state) = timer_updated {
+                if flags.obs_overlay_enabled {
+                    self.overlay_state.update_stage_timer(t_state.clone()).await;
+                }
+                self.emit(AppEvent::stage_timer_updated(t_state));
+            }
+        }
+
+        // 歌枠セットリストのリクエスト自動取り込み（!req / !リクエスト）
+        let setlist_updated = {
+            let mut sl = self.setlist.lock().await;
+            if stage_tools::try_collect_setlist_request(
+                &mut sl,
+                &item.user_name,
+                is_banned,
+                &item.message,
+                item.timestamp_ms,
+            ) {
+                Some(sl.clone())
+            } else {
+                None
+            }
+        };
+        if let Some(sl_state) = setlist_updated {
+            {
+                let db = self.db.lock().await;
+                let _ = db.set_setlist_state(&sl_state);
+            }
+            if flags.obs_overlay_enabled {
+                self.overlay_state.update_setlist(sl_state.clone()).await;
+            }
+            self.emit(AppEvent::setlist_updated(sl_state));
+        }
+
+        // チャットミニゲーム（!おみくじ / !ダイス / !じゃんけん）自動判定
+        let arcade_updated = {
+            let mut arcade = self.stage_arcade.lock().await;
+            let mut cd = self.minigame_cooldowns.lock().await;
+            if stage_tools::try_process_minigame_comment(
+                &mut arcade,
+                &mut cd,
+                &item.user_id,
+                &item.user_name,
+                &item.user_icon_url,
+                is_banned,
+                &item.message,
+                item.timestamp_ms,
+            )
+            .is_some()
+            {
+                Some(arcade.clone())
+            } else {
+                None
+            }
+        };
+        if let Some(arcade_state) = arcade_updated {
+            if flags.obs_overlay_enabled {
+                self.overlay_state
+                    .update_stage_arcade(arcade_state.clone())
+                    .await;
+            }
+            self.emit(AppEvent::stage_arcade_updated(arcade_state));
+        }
 
         Ok(())
     }
@@ -1212,10 +1550,74 @@ impl AppRuntime {
         Ok(new_flags)
     }
 
+    pub async fn list_active_connections(&self) -> Vec<ActiveStreamConnection> {
+        let mut list = Vec::new();
+        let primary = self.connection_state.read().await.clone();
+        if matches!(
+            primary.status,
+            ConnectionStatus::Connected
+                | ConnectionStatus::Connecting
+                | ConnectionStatus::Reconnecting
+        ) && !primary.stream_id.is_empty()
+        {
+            let primary_is_other = self
+                .active_provider
+                .lock()
+                .await
+                .as_ref()
+                .is_some_and(|p| p.is_other_channel);
+            list.push(ActiveStreamConnection {
+                is_other_channel: primary_is_other,
+                connection_id: make_connection_id(primary.platform, &primary.stream_id),
+                status: primary.status,
+                platform: primary.platform,
+                mode: primary.mode,
+                stream_title: primary.stream_title,
+                stream_id: primary.stream_id,
+                can_post_chat: primary.can_post_chat,
+                reconnect_attempt: primary.reconnect_attempt,
+                error_message: primary.error_message,
+                connected_at_ms: 0,
+            });
+        }
+        let mut extras: Vec<ActiveStreamConnection> = self
+            .extra_providers
+            .lock()
+            .await
+            .values()
+            .map(|s| s.info.clone())
+            .collect();
+        extras.sort_by_key(|a| a.connected_at_ms);
+        list.extend(extras);
+        list
+    }
+
+    async fn emit_active_connections(&self) {
+        let list = self.list_active_connections().await;
+        let any_postable = list.iter().any(|c| c.can_post_chat);
+        {
+            let mut st = self.connection_state.write().await;
+            if st.can_post_chat != any_postable {
+                st.can_post_chat = any_postable;
+                let dto = st.clone();
+                drop(st);
+                self.emit(AppEvent::connection_changed(dto));
+            }
+        }
+        self.emit(AppEvent::active_connections_updated(list));
+    }
+
     pub async fn disconnect_current(&self) {
         self.connection_gen.fetch_add(1, Ordering::AcqRel);
+        self.extra_slot_gen.fetch_add(1, Ordering::AcqRel);
         if let Some(prev) = self.active_provider.lock().await.take() {
             prev.stop();
+        }
+        {
+            let mut extras = self.extra_providers.lock().await;
+            for (_, slot) in extras.drain() {
+                slot.provider.stop();
+            }
         }
         let mut st = self.connection_state.write().await;
         st.status = ConnectionStatus::Disconnected;
@@ -1224,9 +1626,22 @@ impl AppRuntime {
         let dto = st.clone();
         drop(st);
         self.emit(AppEvent::connection_changed(dto));
+        self.emit(AppEvent::active_connections_updated(Vec::new()));
     }
 
     pub async fn connect_youtube(&self, input: &str, mode: ConnectionMode) -> Result<ConnectionStateDto> {
+        if mode == ConnectionMode::TwitchIrc {
+            return self.connect_twitch(input).await;
+        }
+        if mode == ConnectionMode::NiconicoLive {
+            return self.connect_niconico(input).await;
+        }
+        if matches!(
+            mode,
+            ConnectionMode::TwitCastingPublic | ConnectionMode::TwitCastingApi
+        ) {
+            return self.connect_twitcasting(input, mode).await;
+        }
         let resolved = youtube::resolve_youtube_live_target(input).await?;
         let video_id = resolved.video_id.clone();
         self.disconnect_current().await;
@@ -1282,12 +1697,13 @@ impl AppRuntime {
             }
         };
 
+        let (scoped_tx, scope_decision) = self.channel_scoped_comment_tx();
         let conn_res = match mode {
             ConnectionMode::YouTubeDataApi => {
                 youtube::connect_youtube_data_api(
                     &video_id,
                     Arc::clone(&self.db),
-                    self.comment_tx.clone(),
+                    scoped_tx,
                     on_error,
                     on_status,
                 )
@@ -1297,7 +1713,7 @@ impl AppRuntime {
                 youtube::connect_youtube_innertube(
                     &video_id,
                     Arc::clone(&self.db),
-                    self.comment_tx.clone(),
+                    scoped_tx,
                     on_error,
                     on_status,
                 )
@@ -1306,7 +1722,8 @@ impl AppRuntime {
         };
 
         match conn_res {
-            Ok(conn) => {
+            Ok(mut conn) => {
+                let primary_is_other = self.apply_channel_scope(&mut conn, scope_decision).await;
                 // 接続待機中に切断または別接続が割り込んだ場合は即停止してリークを防止
                 if self.connection_gen.load(Ordering::Acquire) != my_gen {
                     conn.stop();
@@ -1356,9 +1773,12 @@ impl AppRuntime {
                     }
                 }
                 *self.connection_state.write().await = dto.clone();
-                self.maybe_auto_reset_first_time_for_session(&dto.session_id)
-                    .await;
+                if !primary_is_other {
+                    self.maybe_auto_reset_first_time_for_session(&dto.session_id)
+                        .await;
+                }
                 self.emit(AppEvent::connection_changed(dto.clone()));
+                self.emit_active_connections().await;
                 self.emit(AppEvent::connection_history_updated());
                 self.emit(AppEvent::users_updated());
                 Ok(dto)
@@ -1382,6 +1802,476 @@ impl AppRuntime {
                 Err(e)
             }
         }
+    }
+
+    pub async fn connect_twitch(&self, input: &str) -> Result<ConnectionStateDto> {
+        let channel = crate::platform::extract_twitch_channel(input)?;
+        self.disconnect_current().await;
+        let my_gen = self.connection_gen.fetch_add(1, Ordering::AcqRel) + 1;
+
+        {
+            let mut st = self.connection_state.write().await;
+            st.status = ConnectionStatus::Connecting;
+            st.platform = PlatformKind::Twitch;
+            st.mode = ConnectionMode::TwitchIrc;
+            st.stream_id = channel.clone();
+            st.stream_title = format!("Twitch: #{channel}");
+            st.error_message = None;
+            st.reconnect_attempt = 0;
+            let dto = st.clone();
+            drop(st);
+            self.emit(AppEvent::connection_changed(dto));
+        }
+
+        let runtime_ev = self.event_tx.clone();
+        let on_error = move |msg: String| {
+            let _ = runtime_ev.send(AppEvent::system_notice("error", msg));
+        };
+
+        let on_status = move |status: ConnectionStatus, attempt: u32, err_msg: Option<String>| {
+            if let Ok(rt) = get_runtime() {
+                tokio::spawn(async move {
+                    if rt.connection_gen.load(Ordering::Acquire) != my_gen {
+                        return;
+                    }
+                    let dto = {
+                        let mut st = rt.connection_state.write().await;
+                        if rt.connection_gen.load(Ordering::Acquire) != my_gen {
+                            return;
+                        }
+                        if st.status == ConnectionStatus::Disconnected
+                            && status == ConnectionStatus::Reconnecting
+                        {
+                            return;
+                        }
+                        st.status = status;
+                        st.reconnect_attempt = attempt;
+                        st.error_message = err_msg.clone();
+                        st.clone()
+                    };
+                    rt.emit(AppEvent::connection_changed(dto));
+                    if status == ConnectionStatus::Connected && attempt == 0 {
+                        rt.emit(AppEvent::system_notice(
+                            "success",
+                            "Twitch チャットへの自動再接続が完了しました",
+                        ));
+                    }
+                });
+            }
+        };
+
+        let (scoped_tx, scope_decision) = self.channel_scoped_comment_tx();
+        match twitch::connect_twitch_irc(&channel, scoped_tx, on_error, on_status)
+            .await
+        {
+            Ok(mut conn) => {
+                let primary_is_other = self.apply_channel_scope(&mut conn, scope_decision).await;
+                if self.connection_gen.load(Ordering::Acquire) != my_gen {
+                    conn.stop();
+                    return Err(anyhow!("配信接続がキャンセルされました"));
+                }
+                let now_ms = Utc::now().timestamp_millis();
+                let session_id = {
+                    let db = self.db.lock().await;
+                    let sid = db.get_or_create_session(
+                        PlatformKind::Twitch,
+                        &conn.stream_id,
+                        &conn.stream_title,
+                        now_ms,
+                    )?;
+                    let hist = ConnectionHistoryItem {
+                        id: format!("tw:{}", conn.stream_id),
+                        platform: PlatformKind::Twitch,
+                        stream_id: conn.stream_id.clone(),
+                        input_url: input.trim().to_string(),
+                        stream_title: conn.stream_title.clone(),
+                        mode: ConnectionMode::TwitchIrc,
+                        last_connected_ms: now_ms,
+                        is_favorite: false,
+                    };
+                    let _ = db.upsert_connection_history(&hist);
+                    sid
+                };
+                let dto = ConnectionStateDto {
+                    status: ConnectionStatus::Connected,
+                    platform: PlatformKind::Twitch,
+                    mode: ConnectionMode::TwitchIrc,
+                    stream_title: conn.stream_title.clone(),
+                    stream_id: conn.stream_id.clone(),
+                    session_id,
+                    error_message: None,
+                    can_post_chat: conn.can_post_chat,
+                    reconnect_attempt: 0,
+                };
+                {
+                    let mut guard = self.active_provider.lock().await;
+                    if self.connection_gen.load(Ordering::Acquire) != my_gen {
+                        conn.stop();
+                        return Err(anyhow!("配信接続がキャンセルされました"));
+                    }
+                    if let Some(prev) = guard.replace(conn) {
+                        prev.stop();
+                    }
+                }
+                *self.connection_state.write().await = dto.clone();
+                if !primary_is_other {
+                    self.maybe_auto_reset_first_time_for_session(&dto.session_id)
+                        .await;
+                }
+                self.emit(AppEvent::connection_changed(dto.clone()));
+                self.emit_active_connections().await;
+                self.emit(AppEvent::connection_history_updated());
+                self.emit(AppEvent::users_updated());
+                Ok(dto)
+            }
+            Err(e) => {
+                if self.connection_gen.load(Ordering::Acquire) == my_gen {
+                    let dto = ConnectionStateDto {
+                        status: ConnectionStatus::Error,
+                        platform: PlatformKind::Twitch,
+                        mode: ConnectionMode::TwitchIrc,
+                        stream_title: String::new(),
+                        stream_id: channel,
+                        session_id: String::new(),
+                        error_message: Some(e.to_string()),
+                        can_post_chat: false,
+                        reconnect_attempt: 0,
+                    };
+                    *self.connection_state.write().await = dto.clone();
+                    self.emit(AppEvent::connection_changed(dto));
+                }
+                Err(e)
+            }
+        }
+    }
+
+    pub async fn connect_niconico(&self, input: &str) -> Result<ConnectionStateDto> {
+        let live_id = crate::platform::extract_niconico_live_id(input)?;
+        self.disconnect_current().await;
+        let my_gen = self.connection_gen.fetch_add(1, Ordering::AcqRel) + 1;
+
+        {
+            let mut st = self.connection_state.write().await;
+            st.status = ConnectionStatus::Connecting;
+            st.platform = PlatformKind::Niconico;
+            st.mode = ConnectionMode::NiconicoLive;
+            st.stream_id = live_id.clone();
+            st.stream_title = format!("ニコニコ生放送: {live_id}");
+            st.error_message = None;
+            st.reconnect_attempt = 0;
+            let dto = st.clone();
+            drop(st);
+            self.emit(AppEvent::connection_changed(dto));
+        }
+
+        let runtime_ev = self.event_tx.clone();
+        let on_error = move |msg: String| {
+            let _ = runtime_ev.send(AppEvent::system_notice("error", msg));
+        };
+
+        let on_status = move |status: ConnectionStatus, attempt: u32, err_msg: Option<String>| {
+            if let Ok(rt) = get_runtime() {
+                tokio::spawn(async move {
+                    if rt.connection_gen.load(Ordering::Acquire) != my_gen {
+                        return;
+                    }
+                    let dto = {
+                        let mut st = rt.connection_state.write().await;
+                        if rt.connection_gen.load(Ordering::Acquire) != my_gen {
+                            return;
+                        }
+                        if st.status == ConnectionStatus::Disconnected
+                            && status == ConnectionStatus::Reconnecting
+                        {
+                            return;
+                        }
+                        st.status = status;
+                        st.reconnect_attempt = attempt;
+                        st.error_message = err_msg.clone();
+                        st.clone()
+                    };
+                    rt.emit(AppEvent::connection_changed(dto));
+                    if status == ConnectionStatus::Connected && attempt == 0 {
+                        rt.emit(AppEvent::system_notice(
+                            "success",
+                            "ニコニコ生放送への自動再接続が完了しました",
+                        ));
+                    }
+                });
+            }
+        };
+
+        let (scoped_tx, scope_decision) = self.channel_scoped_comment_tx();
+        match niconico::connect_niconico_live(&live_id, scoped_tx, on_error, on_status)
+            .await
+        {
+            Ok(mut conn) => {
+                let primary_is_other = self.apply_channel_scope(&mut conn, scope_decision).await;
+                if self.connection_gen.load(Ordering::Acquire) != my_gen {
+                    conn.stop();
+                    return Err(anyhow!("配信接続がキャンセルされました"));
+                }
+                let now_ms = Utc::now().timestamp_millis();
+                let session_id = {
+                    let db = self.db.lock().await;
+                    let sid = db.get_or_create_session(
+                        PlatformKind::Niconico,
+                        &conn.stream_id,
+                        &conn.stream_title,
+                        now_ms,
+                    )?;
+                    let hist = ConnectionHistoryItem {
+                        id: format!("nico:{}", conn.stream_id),
+                        platform: PlatformKind::Niconico,
+                        stream_id: conn.stream_id.clone(),
+                        input_url: input.trim().to_string(),
+                        stream_title: conn.stream_title.clone(),
+                        mode: ConnectionMode::NiconicoLive,
+                        last_connected_ms: now_ms,
+                        is_favorite: false,
+                    };
+                    let _ = db.upsert_connection_history(&hist);
+                    sid
+                };
+                let dto = ConnectionStateDto {
+                    status: ConnectionStatus::Connected,
+                    platform: PlatformKind::Niconico,
+                    mode: ConnectionMode::NiconicoLive,
+                    stream_title: conn.stream_title.clone(),
+                    stream_id: conn.stream_id.clone(),
+                    session_id,
+                    error_message: None,
+                    can_post_chat: conn.can_post_chat,
+                    reconnect_attempt: 0,
+                };
+                {
+                    let mut guard = self.active_provider.lock().await;
+                    if self.connection_gen.load(Ordering::Acquire) != my_gen {
+                        conn.stop();
+                        return Err(anyhow!("配信接続がキャンセルされました"));
+                    }
+                    if let Some(prev) = guard.replace(conn) {
+                        prev.stop();
+                    }
+                }
+                *self.connection_state.write().await = dto.clone();
+                if !primary_is_other {
+                    self.maybe_auto_reset_first_time_for_session(&dto.session_id)
+                        .await;
+                }
+                self.emit(AppEvent::connection_changed(dto.clone()));
+                self.emit_active_connections().await;
+                self.emit(AppEvent::connection_history_updated());
+                self.emit(AppEvent::users_updated());
+                Ok(dto)
+            }
+            Err(e) => {
+                if self.connection_gen.load(Ordering::Acquire) == my_gen {
+                    let dto = ConnectionStateDto {
+                        status: ConnectionStatus::Error,
+                        platform: PlatformKind::Niconico,
+                        mode: ConnectionMode::NiconicoLive,
+                        stream_title: String::new(),
+                        stream_id: live_id,
+                        session_id: String::new(),
+                        error_message: Some(e.to_string()),
+                        can_post_chat: false,
+                        reconnect_attempt: 0,
+                    };
+                    *self.connection_state.write().await = dto.clone();
+                    self.emit(AppEvent::connection_changed(dto));
+                }
+                Err(e)
+            }
+        }
+    }
+
+    pub async fn connect_twitcasting(
+        &self,
+        input: &str,
+        mode: ConnectionMode,
+    ) -> Result<ConnectionStateDto> {
+        let target = crate::platform::extract_twitcasting_target(input)?;
+        let effective_mode = if mode == ConnectionMode::TwitCastingApi {
+            ConnectionMode::TwitCastingApi
+        } else {
+            ConnectionMode::TwitCastingPublic
+        };
+        self.disconnect_current().await;
+        let my_gen = self.connection_gen.fetch_add(1, Ordering::AcqRel) + 1;
+
+        {
+            let mut st = self.connection_state.write().await;
+            st.status = ConnectionStatus::Connecting;
+            st.platform = PlatformKind::TwitCasting;
+            st.mode = effective_mode;
+            st.stream_id = target.user_id.clone();
+            st.stream_title = format!("ツイキャス: {}", target.user_id);
+            st.error_message = None;
+            st.reconnect_attempt = 0;
+            let dto = st.clone();
+            drop(st);
+            self.emit(AppEvent::connection_changed(dto));
+        }
+
+        let runtime_ev = self.event_tx.clone();
+        let on_error = move |msg: String| {
+            let _ = runtime_ev.send(AppEvent::system_notice("error", msg));
+        };
+
+        let on_status = move |status: ConnectionStatus, attempt: u32, err_msg: Option<String>| {
+            if let Ok(rt) = get_runtime() {
+                tokio::spawn(async move {
+                    if rt.connection_gen.load(Ordering::Acquire) != my_gen {
+                        return;
+                    }
+                    let dto = {
+                        let mut st = rt.connection_state.write().await;
+                        if rt.connection_gen.load(Ordering::Acquire) != my_gen {
+                            return;
+                        }
+                        if st.status == ConnectionStatus::Disconnected
+                            && status == ConnectionStatus::Reconnecting
+                        {
+                            return;
+                        }
+                        st.status = status;
+                        st.reconnect_attempt = attempt;
+                        st.error_message = err_msg.clone();
+                        st.clone()
+                    };
+                    rt.emit(AppEvent::connection_changed(dto));
+                    if status == ConnectionStatus::Connected && attempt == 0 {
+                        rt.emit(AppEvent::system_notice(
+                            "success",
+                            "ツイキャスへの自動再接続が完了しました",
+                        ));
+                    }
+                });
+            }
+        };
+
+        let (scoped_tx, scope_decision) = self.channel_scoped_comment_tx();
+        let conn_res = match effective_mode {
+            ConnectionMode::TwitCastingApi => {
+                twitcasting::connect_twitcasting_api(
+                    input,
+                    Arc::clone(&self.db),
+                    scoped_tx,
+                    on_error,
+                    on_status,
+                )
+                .await
+            }
+            _ => {
+                twitcasting::connect_twitcasting_public(
+                    input,
+                    scoped_tx,
+                    on_error,
+                    on_status,
+                )
+                .await
+            }
+        };
+
+        match conn_res {
+            Ok(mut conn) => {
+                let primary_is_other = self.apply_channel_scope(&mut conn, scope_decision).await;
+                if self.connection_gen.load(Ordering::Acquire) != my_gen {
+                    conn.stop();
+                    return Err(anyhow!("配信接続がキャンセルされました"));
+                }
+                let now_ms = Utc::now().timestamp_millis();
+                let session_id = {
+                    let db = self.db.lock().await;
+                    let sid = db.get_or_create_session(
+                        PlatformKind::TwitCasting,
+                        &conn.stream_id,
+                        &conn.stream_title,
+                        now_ms,
+                    )?;
+                    let hist = ConnectionHistoryItem {
+                        id: format!("tc:{}", target.user_id),
+                        platform: PlatformKind::TwitCasting,
+                        stream_id: target.user_id.clone(),
+                        input_url: input.trim().to_string(),
+                        stream_title: conn.stream_title.clone(),
+                        mode: effective_mode,
+                        last_connected_ms: now_ms,
+                        is_favorite: false,
+                    };
+                    let _ = db.upsert_connection_history(&hist);
+                    sid
+                };
+                let dto = ConnectionStateDto {
+                    status: ConnectionStatus::Connected,
+                    platform: PlatformKind::TwitCasting,
+                    mode: effective_mode,
+                    stream_title: conn.stream_title.clone(),
+                    stream_id: conn.stream_id.clone(),
+                    session_id,
+                    error_message: None,
+                    can_post_chat: conn.can_post_chat,
+                    reconnect_attempt: 0,
+                };
+                {
+                    let mut guard = self.active_provider.lock().await;
+                    if self.connection_gen.load(Ordering::Acquire) != my_gen {
+                        conn.stop();
+                        return Err(anyhow!("配信接続がキャンセルされました"));
+                    }
+                    if let Some(prev) = guard.replace(conn) {
+                        prev.stop();
+                    }
+                }
+                *self.connection_state.write().await = dto.clone();
+                if !primary_is_other {
+                    self.maybe_auto_reset_first_time_for_session(&dto.session_id)
+                        .await;
+                }
+                self.emit(AppEvent::connection_changed(dto.clone()));
+                self.emit_active_connections().await;
+                self.emit(AppEvent::connection_history_updated());
+                self.emit(AppEvent::users_updated());
+                Ok(dto)
+            }
+            Err(e) => {
+                if self.connection_gen.load(Ordering::Acquire) == my_gen {
+                    let dto = ConnectionStateDto {
+                        status: ConnectionStatus::Error,
+                        platform: PlatformKind::TwitCasting,
+                        mode: effective_mode,
+                        stream_title: String::new(),
+                        stream_id: target.user_id,
+                        session_id: String::new(),
+                        error_message: Some(e.to_string()),
+                        can_post_chat: false,
+                        reconnect_attempt: 0,
+                    };
+                    *self.connection_state.write().await = dto.clone();
+                    self.emit(AppEvent::connection_changed(dto));
+                }
+                Err(e)
+            }
+        }
+    }
+
+    pub async fn get_twitcasting_auth_status(&self) -> Result<TwitCastingAuthStatus> {
+        let db = self.db.lock().await;
+        Ok(TwitCastingAuthStatus {
+            has_access_token: db.get_twitcasting_access_token()?.is_some(),
+        })
+    }
+
+    pub async fn save_twitcasting_access_token(
+        &self,
+        access_token: Option<String>,
+    ) -> Result<TwitCastingAuthStatus> {
+        let db = self.db.lock().await;
+        db.set_twitcasting_access_token(access_token.as_deref())?;
+        Ok(TwitCastingAuthStatus {
+            has_access_token: db.get_twitcasting_access_token()?.is_some(),
+        })
     }
 
     pub async fn connect_demo(&self, session_name: &str, auto_generate: bool) -> Result<ConnectionStateDto> {
@@ -1425,29 +2315,346 @@ impl AppRuntime {
         self.maybe_auto_reset_first_time_for_session(&dto.session_id)
             .await;
         self.emit(AppEvent::connection_changed(dto.clone()));
+        self.emit_active_connections().await;
         self.emit(AppEvent::users_updated());
         Ok(dto)
     }
 
-    /// 配信チャットへコメントを投稿する（YouTube Data API v3 または デモモード）
+    /// 既存接続を維持したまま追加の配信チャットへ同時接続する（マルチストリーマー向け）
+    pub async fn add_stream_connection(
+        &self,
+        input: &str,
+        selected_mode: ConnectionMode,
+    ) -> Result<Vec<ActiveStreamConnection>> {
+        let trimmed = input.trim();
+        if trimmed.is_empty() {
+            return Err(anyhow!("追加接続する配信URL・ID・チャンネル名を入力してください"));
+        }
+
+        let effective_mode = resolve_multistream_mode(trimmed, selected_mode);
+
+        // まだ 1 件も接続していない場合は通常のプライマリ接続として開始
+        let has_primary = {
+            let st = self.connection_state.read().await;
+            matches!(
+                st.status,
+                ConnectionStatus::Connected | ConnectionStatus::Reconnecting
+            ) && !st.stream_id.is_empty()
+        };
+        if !has_primary {
+            match effective_mode {
+                ConnectionMode::TwitchIrc => {
+                    self.connect_twitch(trimmed).await?;
+                }
+                ConnectionMode::NiconicoLive => {
+                    self.connect_niconico(trimmed).await?;
+                }
+                ConnectionMode::TwitCastingPublic | ConnectionMode::TwitCastingApi => {
+                    self.connect_twitcasting(trimmed, effective_mode).await?;
+                }
+                ConnectionMode::Demo => {
+                    self.connect_demo(trimmed, true).await?;
+                }
+                ConnectionMode::YouTubeInnerTube | ConnectionMode::YouTubeDataApi => {
+                    self.connect_youtube(trimmed, effective_mode).await?;
+                }
+            }
+            return Ok(self.list_active_connections().await);
+        }
+
+        let current_list = self.list_active_connections().await;
+        if current_list.len() >= MAX_SIMULTANEOUS_STREAMS {
+            return Err(anyhow!(
+                "同時接続は最大 {MAX_SIMULTANEOUS_STREAMS} 配信までです。不要な接続を切断してから追加してください。"
+            ));
+        }
+
+        let slot_gen = self.extra_slot_gen.fetch_add(1, Ordering::AcqRel) + 1;
+        let runtime_ev = self.event_tx.clone();
+        let on_error = move |msg: String| {
+            let _ = runtime_ev.send(AppEvent::system_notice("error", msg));
+        };
+
+        // 接続先を事前解決して重複接続を防止
+        let (target_platform, target_stream_id) = match effective_mode {
+            ConnectionMode::TwitchIrc => (
+                PlatformKind::Twitch,
+                crate::platform::extract_twitch_channel(trimmed)?,
+            ),
+            ConnectionMode::NiconicoLive => (
+                PlatformKind::Niconico,
+                crate::platform::extract_niconico_live_id(trimmed)?,
+            ),
+            ConnectionMode::TwitCastingPublic | ConnectionMode::TwitCastingApi => {
+                let t = crate::platform::extract_twitcasting_target(trimmed)?;
+                (
+                    PlatformKind::TwitCasting,
+                    t.movie_id.unwrap_or(t.user_id),
+                )
+            }
+            ConnectionMode::Demo => (PlatformKind::Demo, trimmed.to_string()),
+            ConnectionMode::YouTubeInnerTube | ConnectionMode::YouTubeDataApi => {
+                let resolved = youtube::resolve_youtube_live_target(trimmed).await?;
+                (PlatformKind::YouTube, resolved.video_id)
+            }
+        };
+
+        let expected_conn_id = make_connection_id(target_platform, &target_stream_id);
+        if current_list.iter().any(|c| c.connection_id == expected_conn_id) {
+            return Err(anyhow!("この配信はすでに同時接続中です"));
+        }
+
+        let conn_id_for_cb = expected_conn_id.clone();
+        let on_status = move |status: ConnectionStatus, attempt: u32, err_msg: Option<String>| {
+            if let Ok(rt) = get_runtime() {
+                let cid = conn_id_for_cb.clone();
+                tokio::spawn(async move {
+                    let changed = {
+                        let mut extras = rt.extra_providers.lock().await;
+                        if let Some(slot) = extras.get_mut(&cid) {
+                            if slot.slot_gen != slot_gen {
+                                false
+                            } else {
+                                slot.info.status = status;
+                                slot.info.reconnect_attempt = attempt;
+                                slot.info.error_message = err_msg;
+                                true
+                            }
+                        } else {
+                            false
+                        }
+                    };
+                    if changed {
+                        rt.emit_active_connections().await;
+                    }
+                });
+            }
+        };
+
+        let (scoped_tx, scope_decision) = self.channel_scoped_comment_tx();
+        let mut conn = match effective_mode {
+            ConnectionMode::TwitchIrc => {
+                twitch::connect_twitch_irc(
+                    &target_stream_id,
+                    scoped_tx,
+                    on_error,
+                    on_status,
+                )
+                .await?
+            }
+            ConnectionMode::NiconicoLive => {
+                niconico::connect_niconico_live(
+                    &target_stream_id,
+                    scoped_tx,
+                    on_error,
+                    on_status,
+                )
+                .await?
+            }
+            ConnectionMode::TwitCastingPublic => {
+                twitcasting::connect_twitcasting_public(
+                    trimmed,
+                    scoped_tx,
+                    on_error,
+                    on_status,
+                )
+                .await?
+            }
+            ConnectionMode::TwitCastingApi => {
+                twitcasting::connect_twitcasting_api(
+                    trimmed,
+                    Arc::clone(&self.db),
+                    scoped_tx,
+                    on_error,
+                    on_status,
+                )
+                .await?
+            }
+            ConnectionMode::Demo => {
+                demo::connect_demo(&target_stream_id, true, scoped_tx)
+            }
+            ConnectionMode::YouTubeDataApi => {
+                youtube::connect_youtube_data_api(
+                    &target_stream_id,
+                    Arc::clone(&self.db),
+                    scoped_tx,
+                    on_error,
+                    on_status,
+                )
+                .await?
+            }
+            ConnectionMode::YouTubeInnerTube => {
+                youtube::connect_youtube_innertube(
+                    &target_stream_id,
+                    Arc::clone(&self.db),
+                    scoped_tx,
+                    on_error,
+                    on_status,
+                )
+                .await?
+            }
+        };
+
+        self.apply_channel_scope(&mut conn, scope_decision).await;
+
+        let actual_conn_id = make_connection_id(conn.platform, &conn.stream_id);
+        let now_ms = Utc::now().timestamp_millis();
+
+        // 接続履歴へも記録
+        {
+            let db = self.db.lock().await;
+            let hist_id = format!("{}:{}", conn.platform.as_str(), conn.stream_id);
+            let hist = ConnectionHistoryItem {
+                id: hist_id,
+                platform: conn.platform,
+                stream_id: conn.stream_id.clone(),
+                input_url: trimmed.to_string(),
+                stream_title: conn.stream_title.clone(),
+                mode: effective_mode,
+                last_connected_ms: now_ms,
+                is_favorite: false,
+            };
+            let _ = db.upsert_connection_history(&hist);
+        }
+
+        let info = ActiveStreamConnection {
+            is_other_channel: conn.is_other_channel,
+            connection_id: actual_conn_id.clone(),
+            status: ConnectionStatus::Connected,
+            platform: conn.platform,
+            mode: effective_mode,
+            stream_title: conn.stream_title.clone(),
+            stream_id: conn.stream_id.clone(),
+            can_post_chat: conn.can_post_chat,
+            reconnect_attempt: 0,
+            error_message: None,
+            connected_at_ms: now_ms,
+        };
+
+        {
+            let mut extras = self.extra_providers.lock().await;
+            if let Some(prev) = extras.insert(
+                actual_conn_id,
+                ExtraProviderSlot {
+                    provider: conn,
+                    info,
+                    slot_gen,
+                },
+            ) {
+                prev.provider.stop();
+            }
+        }
+
+        self.emit(AppEvent::connection_history_updated());
+        self.emit_active_connections().await;
+        Ok(self.list_active_connections().await)
+    }
+
+    /// 同時接続中の特定の 1 配信だけを切断する（プライマリ切断時は残存ストリームを自動昇格）
+    pub async fn disconnect_stream_by_id(
+        &self,
+        connection_id: &str,
+    ) -> Result<Vec<ActiveStreamConnection>> {
+        // 1. 追加スロットに含まれている場合はそれだけ停止
+        let removed_extra = {
+            let mut extras = self.extra_providers.lock().await;
+            extras.remove(connection_id)
+        };
+        if let Some(slot) = removed_extra {
+            slot.provider.stop();
+            self.emit_active_connections().await;
+            return Ok(self.list_active_connections().await);
+        }
+
+        // 2. プライマリ接続と一致する場合は停止し、残りの追加スロットがあれば最古を昇格
+        let primary_matches = {
+            let st = self.connection_state.read().await;
+            !st.stream_id.is_empty()
+                && make_connection_id(st.platform, &st.stream_id) == connection_id
+        };
+        if primary_matches {
+            self.connection_gen.fetch_add(1, Ordering::AcqRel);
+            if let Some(prev) = self.active_provider.lock().await.take() {
+                prev.stop();
+            }
+
+            let promoted = {
+                let mut extras = self.extra_providers.lock().await;
+                let oldest_key = extras
+                    .iter()
+                    .min_by_key(|(_, s)| s.info.connected_at_ms)
+                    .map(|(k, _)| k.clone());
+                oldest_key.and_then(|k| extras.remove(&k))
+            };
+
+            if let Some(slot) = promoted {
+                let session_id = self.connection_state.read().await.session_id.clone();
+                let dto = ConnectionStateDto {
+                    status: slot.info.status,
+                    platform: slot.info.platform,
+                    mode: slot.info.mode,
+                    stream_title: slot.info.stream_title,
+                    stream_id: slot.info.stream_id,
+                    session_id,
+                    error_message: slot.info.error_message,
+                    can_post_chat: slot.info.can_post_chat,
+                    reconnect_attempt: slot.info.reconnect_attempt,
+                };
+                *self.active_provider.lock().await = Some(slot.provider);
+                *self.connection_state.write().await = dto.clone();
+                self.emit(AppEvent::connection_changed(dto));
+                self.emit_active_connections().await;
+            } else {
+                let mut st = self.connection_state.write().await;
+                st.status = ConnectionStatus::Disconnected;
+                st.error_message = None;
+                st.can_post_chat = false;
+                let dto = st.clone();
+                drop(st);
+                self.emit(AppEvent::connection_changed(dto));
+                self.emit(AppEvent::active_connections_updated(Vec::new()));
+            }
+        }
+
+        Ok(self.list_active_connections().await)
+    }
+
+    /// 配信チャットへコメントを投稿する（YouTube Data API v3 / ツイキャス公式 API v2 / デモモード）
     pub async fn post_chat_message(&self, text: &str) -> Result<String> {
         let trimmed = text.trim();
         if trimmed.is_empty() {
             return Err(anyhow!("投稿メッセージが空です"));
         }
 
-        let (platform, live_chat_id) = {
+        // プライマリまたは追加接続の中から投稿可能なプロバイダを探す
+        let target_provider = {
             let guard = self.active_provider.lock().await;
-            let provider = guard
+            let primary_choice = guard
                 .as_ref()
-                .ok_or_else(|| anyhow!("配信に接続していません"))?;
-            (provider.platform, provider.live_chat_id.clone())
+                .map(|p| (p.platform, p.live_chat_id.clone(), p.can_post_chat));
+            drop(guard);
+
+            match primary_choice {
+                Some((plat, cid, true)) => Some((plat, cid)),
+                fallback => {
+                    let extras = self.extra_providers.lock().await;
+                    extras
+                        .values()
+                        .find(|s| s.provider.can_post_chat)
+                        .map(|s| (s.provider.platform, s.provider.live_chat_id.clone()))
+                        .or_else(|| fallback.map(|(p, c, _)| (p, c)))
+                }
+            }
         };
+
+        let (platform, live_chat_id) =
+            target_provider.ok_or_else(|| anyhow!("配信に接続していません"))?;
 
         match platform {
             PlatformKind::Demo => {
                 // デモモードでは配信者コメントとして即座にストリームへ流す
                 let raw = RawIncomingComment {
+                    from_other_channel: false,
                     id: uuid::Uuid::new_v4().to_string(),
                     platform: PlatformKind::Demo,
                     user_id: "demo-owner".to_string(),
@@ -1476,6 +2683,21 @@ impl AppRuntime {
                 })?;
                 youtube::post_live_chat_message(Arc::clone(&self.db), &cid, trimmed).await?;
                 Ok("YouTube チャットへコメントを投稿しました".to_string())
+            }
+            PlatformKind::Twitch => Err(anyhow!(
+                "Twitch 接続（ログイン不要 IRC モード）はチャット読み取り専用です。コメントの投稿は Twitch 本体のチャット欄から行ってください。"
+            )),
+            PlatformKind::Niconico => Err(anyhow!(
+                "ニコニコ生放送接続（ログイン不要 NDGR モード）はコメント読み取り専用です。コメント投稿はニコ生本体から行ってください。"
+            )),
+            PlatformKind::TwitCasting => {
+                let mid = live_chat_id.ok_or_else(|| {
+                    anyhow!(
+                        "ツイキャスへのコメント投稿には、設定画面での公式 API v2 アクセストークン登録および公式 API v2 モードでの接続が必要です。"
+                    )
+                })?;
+                twitcasting::post_twitcasting_comment(Arc::clone(&self.db), &mid, trimmed).await?;
+                Ok("ツイキャスへコメントを投稿しました".to_string())
             }
         }
     }
@@ -2093,6 +3315,7 @@ impl AppRuntime {
         // コメント欄へも同期表示（配信未接続でもテスト表示可能）
         if flags.comment_display_enabled {
             let c_item = CommentItem {
+                from_other_channel: false,
                 id: item.id.clone(),
                 session_id,
                 platform: PlatformKind::Demo,
@@ -3616,6 +4839,7 @@ impl AppRuntime {
             sample_message.trim().to_string()
         };
         let sample_comment = CommentItem {
+            from_other_channel: false,
             id: format!("mod-script-test-{}", now_ms),
             session_id: "mod-script-test".to_string(),
             platform: PlatformKind::Demo,
@@ -3774,6 +4998,7 @@ impl AppRuntime {
                     stamp_bg, stamp_glyph
                 );
                 let sample = CommentItem {
+                    from_other_channel: false,
                     id: format!("preview-c-{}-{}", now_ms, seq),
                     session_id: "preview".to_string(),
                     platform: PlatformKind::Demo,
@@ -3824,6 +5049,7 @@ impl AppRuntime {
                     "デザイン確認用のスポットテロップです！読みやすさと余白を確認できます。"
                 };
                 let sample = CommentItem {
+                    from_other_channel: false,
                     id: format!("preview-p-{}-{}", now_ms, seq),
                     session_id: "preview".to_string(),
                     platform: PlatformKind::Demo,
@@ -4388,6 +5614,479 @@ fn sanitize_json_value_depth(v: serde_json::Value, depth: usize) -> serde_json::
     }
 }
 
+// ============================================================================
+// パック1〜3: 既読チェック / オンエアデッキ / ステージ企画 操作メソッド
+// ============================================================================
+impl AppRuntime {
+    // ---------- パック1: 読了チェック（既読スタンプ） ----------
+
+    pub async fn get_read_comment_ids(&self) -> Vec<String> {
+        self.read_comment_ids.read().await.iter().cloned().collect()
+    }
+
+    pub async fn toggle_comment_read(&self, comment_id: String) -> Vec<String> {
+        let mut set = self.read_comment_ids.write().await;
+        if !set.remove(&comment_id) {
+            if set.len() >= 5000 {
+                set.clear();
+            }
+            set.insert(comment_id);
+        }
+        let ids: Vec<String> = set.iter().cloned().collect();
+        drop(set);
+        self.emit(AppEvent::read_comments_updated(ids.clone()));
+        ids
+    }
+
+    pub async fn mark_comments_read(&self, comment_ids: Vec<String>) -> Vec<String> {
+        let mut set = self.read_comment_ids.write().await;
+        for id in comment_ids {
+            if set.len() < 5000 {
+                set.insert(id);
+            }
+        }
+        let ids: Vec<String> = set.iter().cloned().collect();
+        drop(set);
+        self.emit(AppEvent::read_comments_updated(ids.clone()));
+        ids
+    }
+
+    pub async fn clear_read_comments(&self) -> Vec<String> {
+        self.read_comment_ids.write().await.clear();
+        let ids = Vec::new();
+        self.emit(AppEvent::read_comments_updated(ids.clone()));
+        ids
+    }
+
+    // ---------- パック2: オンエアティッカー＆札 ----------
+
+    pub async fn get_on_air_ticker(&self) -> OnAirTickerConfig {
+        self.on_air_ticker.lock().await.clone()
+    }
+
+    pub async fn save_on_air_ticker(&self, mut cfg: OnAirTickerConfig) -> Result<OnAirTickerConfig> {
+        cfg.ticker_speed_sec = cfg.ticker_speed_sec.clamp(10, 120);
+        {
+            let db = self.db.lock().await;
+            db.set_on_air_ticker_config(&cfg)?;
+        }
+        *self.on_air_ticker.lock().await = cfg.clone();
+        self.overlay_state.update_on_air_ticker(cfg.clone()).await;
+        self.emit(AppEvent::on_air_ticker_updated(cfg.clone()));
+        Ok(cfg)
+    }
+
+    pub async fn reset_on_air_ticker_elapsed(&self) -> Result<OnAirTickerConfig> {
+        let mut cfg = self.on_air_ticker.lock().await.clone();
+        cfg.elapsed_started_at_ms = Some(Utc::now().timestamp_millis());
+        self.save_on_air_ticker(cfg).await
+    }
+
+    // ---------- パック2: ステージタイマー＆達成ゲージ ----------
+
+    pub async fn get_stage_timer(&self) -> StageTimerState {
+        self.stage_timer.lock().await.clone()
+    }
+
+    async fn commit_stage_timer(&self, st: StageTimerState) -> Result<StageTimerState> {
+        {
+            let db = self.db.lock().await;
+            db.set_stage_timer_state(&st)?;
+        }
+        self.overlay_state.update_stage_timer(st.clone()).await;
+        self.emit(AppEvent::stage_timer_updated(st.clone()));
+        Ok(st)
+    }
+
+    pub async fn save_stage_timer(&self, mut st: StageTimerState) -> Result<StageTimerState> {
+        st.pomodoro_work_min = st.pomodoro_work_min.clamp(1, 180);
+        st.pomodoro_break_min = st.pomodoro_break_min.clamp(1, 60);
+        st.goal_target = st.goal_target.max(1);
+        st.goal_current = st.goal_current.max(0);
+        *self.stage_timer.lock().await = st.clone();
+        self.commit_stage_timer(st).await
+    }
+
+    pub async fn stage_timer_start(&self) -> Result<StageTimerState> {
+        let st = {
+            let mut guard = self.stage_timer.lock().await;
+            stage_tools::start_timer(&mut guard, Utc::now().timestamp_millis());
+            guard.clone()
+        };
+        self.commit_stage_timer(st).await
+    }
+
+    pub async fn stage_timer_pause(&self) -> Result<StageTimerState> {
+        let st = {
+            let mut guard = self.stage_timer.lock().await;
+            stage_tools::pause_timer(&mut guard, Utc::now().timestamp_millis());
+            guard.clone()
+        };
+        self.commit_stage_timer(st).await
+    }
+
+    pub async fn stage_timer_reset(&self) -> Result<StageTimerState> {
+        let st = {
+            let mut guard = self.stage_timer.lock().await;
+            stage_tools::reset_timer(&mut guard);
+            guard.clone()
+        };
+        self.commit_stage_timer(st).await
+    }
+
+    pub async fn stage_timer_adjust_seconds(&self, delta_sec: i64) -> Result<StageTimerState> {
+        let st = {
+            let mut guard = self.stage_timer.lock().await;
+            stage_tools::adjust_timer_seconds(&mut guard, delta_sec);
+            guard.clone()
+        };
+        self.commit_stage_timer(st).await
+    }
+
+    pub async fn stage_timer_next_pomodoro(&self) -> Result<StageTimerState> {
+        let st = {
+            let mut guard = self.stage_timer.lock().await;
+            stage_tools::next_pomodoro_phase(&mut guard, Utc::now().timestamp_millis());
+            guard.clone()
+        };
+        self.commit_stage_timer(st).await
+    }
+
+    pub async fn stage_timer_adjust_goal(&self, delta: i64) -> Result<StageTimerState> {
+        let st = {
+            let mut guard = self.stage_timer.lock().await;
+            stage_tools::adjust_goal_value(&mut guard, delta);
+            guard.clone()
+        };
+        self.commit_stage_timer(st).await
+    }
+
+    // ---------- パック2: ワンタップ SE パッド ----------
+
+    pub async fn list_sound_pads(&self) -> Vec<SoundPadItem> {
+        self.sound_pads.lock().await.clone()
+    }
+
+    pub async fn upsert_sound_pad(&self, mut item: SoundPadItem) -> Result<Vec<SoundPadItem>> {
+        if item.name.trim().is_empty() {
+            return Err(anyhow!("SE パッド名を入力してください"));
+        }
+        if !media::is_safe_stored_file_name(&item.stored_file_name) {
+            return Err(anyhow!("音声ファイルが不正です。音声ファイルを取り込んでください"));
+        }
+        if item.id.trim().is_empty() {
+            item.id = uuid::Uuid::new_v4().to_string();
+        }
+        item.volume = item.volume.min(100);
+        let pads = {
+            let mut guard = self.sound_pads.lock().await;
+            if let Some(pos) = guard.iter().position(|p| p.id == item.id) {
+                guard[pos] = item;
+            } else {
+                guard.push(item);
+            }
+            guard.clone()
+        };
+        {
+            let db = self.db.lock().await;
+            db.set_sound_pads(&pads)?;
+        }
+        self.emit(AppEvent::sound_pads_updated(pads.clone()));
+        Ok(pads)
+    }
+
+    pub async fn delete_sound_pad(&self, id: String) -> Result<Vec<SoundPadItem>> {
+        let pads = {
+            let mut guard = self.sound_pads.lock().await;
+            guard.retain(|p| p.id != id);
+            guard.clone()
+        };
+        {
+            let db = self.db.lock().await;
+            db.set_sound_pads(&pads)?;
+        }
+        self.emit(AppEvent::sound_pads_updated(pads.clone()));
+        Ok(pads)
+    }
+
+    pub async fn trigger_sound_pad(&self, id: String) -> Result<()> {
+        let pad = {
+            let guard = self.sound_pads.lock().await;
+            guard
+                .iter()
+                .find(|p| p.id == id)
+                .cloned()
+                .ok_or_else(|| anyhow!("指定された SE パッドが見つかりません"))?
+        };
+        if !media::is_safe_stored_file_name(&pad.stored_file_name) {
+            return Err(anyhow!("SE 音声ファイル名が不正です"));
+        }
+        let trigger = MediaTriggerEvent {
+            event_id: uuid::Uuid::new_v4().to_string(),
+            rule_id: format!("soundpad:{}", pad.id),
+            rule_name: pad.name.clone(),
+            effect_type: MediaEffectType::Fixed,
+            media_url: format!("/media/{}", pad.stored_file_name),
+            media_kind: MediaKind::Audio,
+            sound_url: None,
+            sound_volume: pad.volume.min(100),
+            animation: MediaAnimationKind::None,
+            position: MediaPosition::Center,
+            duration_ms: 0,
+            width_percent: 0,
+            volume: pad.volume.min(100),
+            particle_count: 0,
+            particle_size: 48,
+            particle_speed: 100,
+            gravity: 100,
+            particle_text: String::new(),
+            ambient_preset: String::new(),
+            caption: String::new(),
+            triggered_by: "SEパッド".to_string(),
+            triggered_at_ms: Utc::now().timestamp_millis(),
+            mod_id: String::new(),
+            mod_effect_id: String::new(),
+            mod_params_json: "{}".to_string(),
+        };
+        self.overlay_state.trigger_media(trigger.clone());
+        self.emit(AppEvent::media_triggered(trigger));
+        Ok(())
+    }
+
+    // ---------- パック3: クレジットロール（エンドロール自動生成） ----------
+
+    pub async fn get_credits_roll(&self) -> CreditsRollState {
+        self.credits_roll.lock().await.clone()
+    }
+
+    async fn commit_credits_roll(&self, st: CreditsRollState) -> Result<CreditsRollState> {
+        {
+            let db = self.db.lock().await;
+            db.set_credits_roll_state(&st)?;
+        }
+        self.overlay_state.update_credits_roll(st.clone()).await;
+        self.emit(AppEvent::credits_roll_updated(st.clone()));
+        Ok(st)
+    }
+
+    pub async fn save_credits_roll(&self, mut st: CreditsRollState) -> Result<CreditsRollState> {
+        st.scroll_duration_sec = st.scroll_duration_sec.clamp(10, 180);
+        *self.credits_roll.lock().await = st.clone();
+        self.commit_credits_roll(st).await
+    }
+
+    /// 現在の配信セッション（未接続時は直近セッション）からクレジット一覧を自動集計する
+    pub async fn build_credits_from_session(&self) -> Result<CreditsRollState> {
+        let active_session = self.connection_state.read().await.session_id.clone();
+        let rows = {
+            let db = self.db.lock().await;
+            let sid = if !active_session.is_empty() {
+                active_session
+            } else {
+                db.list_stream_session_summaries(1)
+                    .ok()
+                    .and_then(|v| v.into_iter().next())
+                    .map(|s| s.session_id)
+                    .unwrap_or_default()
+            };
+            if sid.is_empty() {
+                Vec::new()
+            } else {
+                db.list_session_comments(&sid).unwrap_or_default()
+            }
+        };
+
+        let st = {
+            let mut guard = self.credits_roll.lock().await;
+            guard.sections = stage_tools::build_credits_sections(&guard, &rows);
+            guard.clone()
+        };
+        self.commit_credits_roll(st).await
+    }
+
+    pub async fn play_credits_roll(&self) -> Result<CreditsRollState> {
+        let st = {
+            let mut guard = self.credits_roll.lock().await;
+            guard.is_playing = true;
+            guard.playback_seq = guard.playback_seq.saturating_add(1);
+            guard.clone()
+        };
+        self.commit_credits_roll(st).await
+    }
+
+    pub async fn stop_credits_roll(&self) -> Result<CreditsRollState> {
+        let st = {
+            let mut guard = self.credits_roll.lock().await;
+            guard.is_playing = false;
+            guard.clone()
+        };
+        self.commit_credits_roll(st).await
+    }
+
+    // ---------- パック3: 歌枠セットリストボード ----------
+
+    pub async fn get_setlist(&self) -> SetlistState {
+        self.setlist.lock().await.clone()
+    }
+
+    async fn commit_setlist(&self, st: SetlistState) -> Result<SetlistState> {
+        {
+            let db = self.db.lock().await;
+            db.set_setlist_state(&st)?;
+        }
+        self.overlay_state.update_setlist(st.clone()).await;
+        self.emit(AppEvent::setlist_updated(st.clone()));
+        Ok(st)
+    }
+
+    pub async fn save_setlist(&self, mut st: SetlistState) -> Result<SetlistState> {
+        st.max_requests = st.max_requests.clamp(1, 200);
+        *self.setlist.lock().await = st.clone();
+        self.commit_setlist(st).await
+    }
+
+    pub async fn setlist_set_current_song(
+        &self,
+        title: String,
+        artist: String,
+        requester: String,
+    ) -> Result<SetlistState> {
+        let title = title.trim().to_string();
+        if title.is_empty() {
+            return Err(anyhow!("曲名を入力してください"));
+        }
+        let song = SetlistSong {
+            id: uuid::Uuid::new_v4().to_string(),
+            title,
+            artist: artist.trim().to_string(),
+            requester: requester.trim().to_string(),
+            added_at_ms: Utc::now().timestamp_millis(),
+        };
+        let st = {
+            let mut guard = self.setlist.lock().await;
+            stage_tools::set_current_song(&mut guard, song);
+            guard.clone()
+        };
+        self.commit_setlist(st).await
+    }
+
+    pub async fn setlist_add_request(
+        &self,
+        title: String,
+        artist: String,
+        requester: String,
+    ) -> Result<SetlistState> {
+        let title = title.trim().to_string();
+        if title.is_empty() {
+            return Err(anyhow!("曲名を入力してください"));
+        }
+        let song = SetlistSong {
+            id: uuid::Uuid::new_v4().to_string(),
+            title,
+            artist: artist.trim().to_string(),
+            requester: requester.trim().to_string(),
+            added_at_ms: Utc::now().timestamp_millis(),
+        };
+        let st = {
+            let mut guard = self.setlist.lock().await;
+            guard.requests.push(song);
+            guard.clone()
+        };
+        self.commit_setlist(st).await
+    }
+
+    pub async fn setlist_promote_request(&self, song_id: String) -> Result<SetlistState> {
+        let st = {
+            let mut guard = self.setlist.lock().await;
+            stage_tools::promote_request(&mut guard, &song_id);
+            guard.clone()
+        };
+        self.commit_setlist(st).await
+    }
+
+    pub async fn setlist_finish_current(&self) -> Result<SetlistState> {
+        let st = {
+            let mut guard = self.setlist.lock().await;
+            stage_tools::finish_current_song(&mut guard);
+            guard.clone()
+        };
+        self.commit_setlist(st).await
+    }
+
+    pub async fn setlist_remove_request(&self, song_id: String) -> Result<SetlistState> {
+        let st = {
+            let mut guard = self.setlist.lock().await;
+            guard.requests.retain(|s| s.id != song_id);
+            guard.clone()
+        };
+        self.commit_setlist(st).await
+    }
+
+    pub async fn setlist_remove_sung(&self, song_id: String) -> Result<SetlistState> {
+        let st = {
+            let mut guard = self.setlist.lock().await;
+            guard.sung_songs.retain(|s| s.id != song_id);
+            guard.clone()
+        };
+        self.commit_setlist(st).await
+    }
+
+    pub async fn setlist_clear_all(&self) -> Result<SetlistState> {
+        let st = {
+            let mut guard = self.setlist.lock().await;
+            guard.current_song = None;
+            guard.sung_songs.clear();
+            guard.requests.clear();
+            guard.clone()
+        };
+        self.commit_setlist(st).await
+    }
+
+    // ---------- パック3: トピックルーレット＆チャットミニゲーム ----------
+
+    pub async fn get_stage_arcade(&self) -> StageArcadeState {
+        self.stage_arcade.lock().await.clone()
+    }
+
+    async fn commit_stage_arcade(&self, st: StageArcadeState) -> Result<StageArcadeState> {
+        {
+            let db = self.db.lock().await;
+            db.set_stage_arcade_state(&st)?;
+        }
+        self.overlay_state.update_stage_arcade(st.clone()).await;
+        self.emit(AppEvent::stage_arcade_updated(st.clone()));
+        Ok(st)
+    }
+
+    pub async fn save_stage_arcade(&self, mut st: StageArcadeState) -> Result<StageArcadeState> {
+        st.cooldown_sec = st.cooldown_sec.min(300);
+        *self.stage_arcade.lock().await = st.clone();
+        self.commit_stage_arcade(st).await
+    }
+
+    pub async fn spin_topic_roulette(&self) -> Result<StageArcadeState> {
+        let st = {
+            let mut guard = self.stage_arcade.lock().await;
+            if stage_tools::spin_topic_roulette(&mut guard, Utc::now().timestamp_millis()).is_none()
+            {
+                return Err(anyhow!("ルーレット項目を1件以上登録してください"));
+            }
+            guard.clone()
+        };
+        self.commit_stage_arcade(st).await
+    }
+
+    pub async fn clear_stage_arcade_display(&self) -> Result<StageArcadeState> {
+        let st = {
+            let mut guard = self.stage_arcade.lock().await;
+            guard.last_roulette = None;
+            guard.recent_results.clear();
+            guard.clone()
+        };
+        self.commit_stage_arcade(st).await
+    }
+}
+
 #[cfg(test)]
 mod state_v062_tests {
     use super::*;
@@ -4431,5 +6130,95 @@ mod state_v062_tests {
         assert_eq!(safe["active_tab"], "overlay");
         assert!(safe["note"].as_str().unwrap().contains(r"C:\Users\<USER>"));
         assert!(!safe["note"].as_str().unwrap().contains("Bob"));
+    }
+
+    fn raw_comment(id: &str) -> RawIncomingComment {
+        RawIncomingComment {
+            id: id.to_string(),
+            platform: PlatformKind::Twitch,
+            user_id: "u".into(),
+            user_name: "n".into(),
+            user_icon_url: String::new(),
+            message: "m".into(),
+            message_runs: Vec::new(),
+            timestamp_ms: 0,
+            is_owner: false,
+            is_moderator: false,
+            is_member: false,
+            event_kind: None,
+            amount_display: None,
+            amount_micros: 0,
+            currency: String::new(),
+            tier_color: None,
+            from_other_channel: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn test_channel_scoped_forwarder_holds_until_decided_then_tags() {
+        let (out_tx, mut out_rx) = mpsc::unbounded_channel();
+        let (tx, decision) = spawn_channel_scoped_forwarder(out_tx);
+        // 判定前に届いたコメントは保留される
+        tx.send(raw_comment("a")).unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        assert!(out_rx.try_recv().is_err());
+        // 他チャンネルと確定すると、保留分も含めて印付きで流れる
+        decision.send(true).unwrap();
+        tx.send(raw_comment("b")).unwrap();
+        let a = out_rx.recv().await.unwrap();
+        let b = out_rx.recv().await.unwrap();
+        assert_eq!((a.id.as_str(), a.from_other_channel), ("a", true));
+        assert_eq!((b.id.as_str(), b.from_other_channel), ("b", true));
+    }
+
+    #[tokio::test]
+    async fn test_channel_scoped_forwarder_drops_when_connection_failed() {
+        let (out_tx, mut out_rx) = mpsc::unbounded_channel();
+        let (tx, decision) = spawn_channel_scoped_forwarder(out_tx);
+        tx.send(raw_comment("a")).unwrap();
+        drop(decision); // 接続失敗で判定されないまま破棄
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        assert!(out_rx.recv().await.is_none());
+    }
+
+    #[test]
+    fn test_multistream_mode_auto_resolution_and_connection_id() {
+        assert_eq!(
+            resolve_multistream_mode("https://www.twitch.tv/shroud", ConnectionMode::YouTubeInnerTube),
+            ConnectionMode::TwitchIrc
+        );
+        assert_eq!(
+            resolve_multistream_mode("https://live.nicovideo.jp/watch/lv123456", ConnectionMode::YouTubeInnerTube),
+            ConnectionMode::NiconicoLive
+        );
+        assert_eq!(
+            resolve_multistream_mode("lv998877", ConnectionMode::YouTubeInnerTube),
+            ConnectionMode::NiconicoLive
+        );
+        assert_eq!(
+            resolve_multistream_mode("https://twitcasting.tv/c:singer", ConnectionMode::YouTubeInnerTube),
+            ConnectionMode::TwitCastingPublic
+        );
+        assert_eq!(
+            resolve_multistream_mode("https://twitcasting.tv/c:singer", ConnectionMode::TwitCastingApi),
+            ConnectionMode::TwitCastingApi
+        );
+        // リンクのドメインは選択中の方式より優先される
+        assert_eq!(
+            resolve_multistream_mode("https://www.youtube.com/watch?v=dQw4w9WgXcQ", ConnectionMode::TwitchIrc),
+            ConnectionMode::YouTubeInnerTube
+        );
+        assert_eq!(
+            resolve_multistream_mode("https://www.twitch.tv/shroud", ConnectionMode::NiconicoLive),
+            ConnectionMode::TwitchIrc
+        );
+        assert_eq!(
+            resolve_multistream_mode("shroud", ConnectionMode::TwitchIrc),
+            ConnectionMode::TwitchIrc
+        );
+        assert_eq!(
+            make_connection_id(PlatformKind::Twitch, "shroud"),
+            "twitch:shroud"
+        );
     }
 }

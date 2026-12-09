@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Stosup ステージタイマー＆達成ゲージ</title>
+<link rel="icon" href="/favicon.ico" />
+<script src="/overlay/stosup-overlay.js"></script>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%;
+    height: 100%;
+    background: transparent !important;
+    overflow: hidden;
+    font-family: var(--font-family, "BIZ UDPGothic", "Yu Gothic UI", "Meiryo", sans-serif);
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap {
+    padding: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    max-width: 440px;
+  }
+  .card {
+    background: rgba(15, 18, 25, 0.92);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-left: 5px solid var(--accent, #38bdf8);
+    border-radius: 10px;
+    padding: 14px 18px;
+    color: #f8fafc;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.38);
+  }
+  .top-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 6px;
+  }
+  .label {
+    font-size: 13px;
+    font-weight: 800;
+    color: rgba(241, 245, 249, 0.85);
+    letter-spacing: 0.04em;
+  }
+  .mode-badge {
+    font-size: 11px;
+    font-weight: 900;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: rgba(56, 189, 248, 0.18);
+    color: var(--accent, #38bdf8);
+    letter-spacing: 0.06em;
+  }
+  .time-display {
+    font-size: 46px;
+    font-weight: 900;
+    line-height: 1.1;
+    letter-spacing: 0.03em;
+    font-variant-numeric: tabular-nums;
+    color: #ffffff;
+  }
+  .time-display.finished {
+    color: #fbbf24;
+    animation: flashDone 1s ease-in-out infinite;
+  }
+  @keyframes flashDone {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.55; }
+  }
+  .goal-header {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 8px;
+  }
+  .goal-numbers {
+    font-size: 15px;
+    font-weight: 900;
+    font-variant-numeric: tabular-nums;
+    color: #ffffff;
+  }
+  .goal-track {
+    width: 100%;
+    height: 14px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.12);
+    overflow: hidden;
+    position: relative;
+  }
+  .goal-fill {
+    height: 100%;
+    width: 0%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, var(--accent, #38bdf8), #818cf8);
+    transition: width 0.35s cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  .goal-fill.complete {
+    background: linear-gradient(90deg, #10b981, #fbbf24);
+  }
+  .goal-pct {
+    margin-top: 6px;
+    text-align: right;
+    font-size: 12px;
+    font-weight: 800;
+    color: var(--accent, #38bdf8);
+    font-variant-numeric: tabular-nums;
+  }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <div class="top-row">
+        <span class="label" id="timerLabel">ステージタイマー</span>
+        <span class="mode-badge" id="modeBadge">COUNTDOWN</span>
+      </div>
+      <div class="time-display" id="timeDisplay">30:00</div>
+    </div>
+    <div class="card" id="goalCard">
+      <div class="goal-header">
+        <span class="label" id="goalLabel">目標チャレンジ</span>
+        <span class="goal-numbers" id="goalNumbers">0 / 100 pt</span>
+      </div>
+      <div class="goal-track">
+        <div class="goal-fill" id="goalFill"></div>
+      </div>
+      <div class="goal-pct" id="goalPct">0%</div>
+    </div>
+  </div>
+<script>
+  let state = {
+    mode: 'Countdown',
+    label: 'ステージタイマー',
+    is_running: false,
+    started_at_ms: null,
+    accumulated_ms: 0,
+    target_duration_sec: 1800,
+    pomodoro_work_min: 25,
+    pomodoro_break_min: 5,
+    pomodoro_is_break: false,
+    pomodoro_cycle: 1,
+    goal_enabled: true,
+    goal_label: '目標チャレンジ',
+    goal_current: 0,
+    goal_target: 100,
+    goal_unit: 'pt',
+    accent_color: '#38BDF8'
+  };
+
+  const timerLabelEl = document.getElementById('timerLabel');
+  const modeBadgeEl = document.getElementById('modeBadge');
+  const timeDisplayEl = document.getElementById('timeDisplay');
+  const goalCardEl = document.getElementById('goalCard');
+  const goalLabelEl = document.getElementById('goalLabel');
+  const goalNumbersEl = document.getElementById('goalNumbers');
+  const goalFillEl = document.getElementById('goalFill');
+  const goalPctEl = document.getElementById('goalPct');
+
+  function pad2(n) { return String(Math.floor(Math.max(0, n))).padStart(2, '0'); }
+
+  function formatHms(ms, showTenths) {
+    const safe = Math.max(0, ms);
+    const totalSec = Math.floor(safe / 1000);
+    const h = Math.floor(totalSec / 3600);
+    const m = Math.floor((totalSec % 3600) / 60);
+    const s = totalSec % 60;
+    const tenths = Math.floor((safe % 1000) / 100);
+    const base = h > 0 ? `${pad2(h)}:${pad2(m)}:${pad2(s)}` : `${pad2(m)}:${pad2(s)}`;
+    return showTenths ? `${base}.${tenths}` : base;
+  }
+
+  function currentElapsedMs() {
+    let ms = Number(state.accumulated_ms) || 0;
+    if (state.is_running && typeof state.started_at_ms === 'number') {
+      ms += Math.max(0, Date.now() - state.started_at_ms);
+    }
+    return ms;
+  }
+
+  function renderStatic() {
+    document.documentElement.style.setProperty(
+      '--accent',
+      StosupOverlay.safeCssColor(state.accent_color, '#38BDF8')
+    );
+    timerLabelEl.textContent = state.label || 'ステージタイマー';
+    if (state.mode === 'Stopwatch') {
+      modeBadgeEl.textContent = state.is_running ? 'RTA LIVE' : 'STOPWATCH';
+    } else if (state.mode === 'Pomodoro') {
+      const phase = state.pomodoro_is_break ? 'BREAK' : 'WORK';
+      modeBadgeEl.textContent = `POMODORO #${state.pomodoro_cycle || 1} ${phase}`;
+    } else {
+      modeBadgeEl.textContent = state.is_running ? 'COUNTDOWN' : 'PAUSED';
+    }
+
+    goalCardEl.classList.toggle('hidden', !state.goal_enabled);
+    goalLabelEl.textContent = state.goal_label || '目標チャレンジ';
+    const cur = Number(state.goal_current) || 0;
+    const target = Math.max(1, Number(state.goal_target) || 1);
+    const unit = state.goal_unit || '';
+    goalNumbersEl.textContent = `${cur.toLocaleString()} / ${target.toLocaleString()} ${unit}`.trim();
+    const pct = Math.min(100, Math.max(0, (cur / target) * 100));
+    goalFillEl.style.width = `${pct.toFixed(1)}%`;
+    goalFillEl.classList.toggle('complete', cur >= target);
+    goalPctEl.textContent = cur >= target ? `CLEAR! (${Math.round((cur / target) * 100)}%)` : `${Math.round(pct)}%`;
+    tick();
+  }
+
+  function tick() {
+    const elapsed = currentElapsedMs();
+    if (state.mode === 'Stopwatch') {
+      timeDisplayEl.classList.remove('finished');
+      timeDisplayEl.textContent = formatHms(elapsed, true);
+      return;
+    }
+    const targetMs = state.mode === 'Pomodoro'
+      ? ((state.pomodoro_is_break ? (state.pomodoro_break_min || 5) : (state.pomodoro_work_min || 25)) * 60 * 1000)
+      : ((Number(state.target_duration_sec) || 0) * 1000);
+    const remaining = Math.max(0, targetMs - elapsed);
+    timeDisplayEl.textContent = formatHms(remaining, false);
+    timeDisplayEl.classList.toggle('finished', targetMs > 0 && remaining === 0);
+  }
+
+  function handleWsMessage(data) {
+    if (data.type === 'snapshot') {
+      if (data.stage_timer) state = Object.assign(state, data.stage_timer);
+      renderStatic();
+    } else if (data.type === 'stage_timer') {
+      if (data.timer) state = Object.assign(state, data.timer);
+      renderStatic();
+    }
+  }
+
+  setInterval(tick, 100);
+  renderStatic();
+  StosupOverlay.connectWebSocket('timer', handleWsMessage);
+</script>
+</body>
+</html>

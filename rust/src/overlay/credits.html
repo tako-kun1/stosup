@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Stosup クレジットロール</title>
+<link rel="icon" href="/favicon.ico" />
+<script src="/overlay/stosup-overlay.js"></script>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%;
+    height: 100%;
+    background: transparent !important;
+    overflow: hidden;
+    font-family: var(--font-family, "BIZ UDPGothic", "Yu Gothic UI", "Meiryo", sans-serif);
+    -webkit-font-smoothing: antialiased;
+  }
+  .cinema-stage {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    opacity: 0;
+    transition: opacity 0.6s ease;
+    background: radial-gradient(circle at center, rgba(10, 14, 24, 0.72), rgba(5, 7, 13, 0.9));
+  }
+  .cinema-stage.active {
+    opacity: 1;
+  }
+  .roll-container {
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    padding: 0 10%;
+    color: #f8fafc;
+    will-change: transform;
+  }
+  .roll-container.rolling {
+    animation: rollUp var(--roll-sec, 35s) linear forwards;
+  }
+  @keyframes rollUp {
+    0% { transform: translateY(0); }
+    100% { transform: translateY(calc(-100% - 100vh)); }
+  }
+  .main-title {
+    font-size: 46px;
+    font-weight: 900;
+    letter-spacing: 0.16em;
+    color: #ffffff;
+    text-shadow: 0 4px 20px rgba(56, 189, 248, 0.45);
+    margin-bottom: 12px;
+  }
+  .sub-title {
+    font-size: 20px;
+    font-weight: 600;
+    color: #cbd5e1;
+    margin-bottom: 56px;
+  }
+  .section {
+    margin-bottom: 48px;
+    width: 100%;
+    max-width: 780px;
+  }
+  .section-heading {
+    font-size: 15px;
+    font-weight: 900;
+    letter-spacing: 0.18em;
+    color: #38bdf8;
+    border-bottom: 1px solid rgba(56, 189, 248, 0.35);
+    padding-bottom: 8px;
+    margin-bottom: 18px;
+  }
+  .entries {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 10px 26px;
+  }
+  .entry {
+    font-size: 24px;
+    font-weight: 700;
+    color: #f8fafc;
+    line-height: 1.5;
+    text-shadow: 0 2px 8px rgba(0, 0, 0, 0.65);
+  }
+  .ending-box {
+    margin-top: 40px;
+    padding-top: 32px;
+    border-top: 1px solid rgba(255, 255, 255, 0.22);
+    font-size: 28px;
+    font-weight: 800;
+    color: #fde68a;
+    letter-spacing: 0.06em;
+  }
+</style>
+</head>
+<body>
+  <div class="cinema-stage" id="stage">
+    <div class="roll-container" id="roll"></div>
+  </div>
+<script>
+  let state = {
+    title: 'SPECIAL THANKS',
+    subtitle: '',
+    ending_message: '',
+    scroll_duration_sec: 35,
+    is_playing: false,
+    playback_seq: 0,
+    sections: []
+  };
+  let lastSeq = -1;
+
+  const stageEl = document.getElementById('stage');
+  const rollEl = document.getElementById('roll');
+
+  function render(forceRestart) {
+    stageEl.classList.toggle('active', Boolean(state.is_playing));
+    const sec = Math.min(180, Math.max(10, Number(state.scroll_duration_sec) || 35));
+    document.documentElement.style.setProperty('--roll-sec', `${sec}s`);
+
+    rollEl.innerHTML = '';
+    const titleEl = document.createElement('div');
+    titleEl.className = 'main-title';
+    titleEl.textContent = state.title || 'SPECIAL THANKS';
+    rollEl.appendChild(titleEl);
+
+    if (state.subtitle) {
+      const subEl = document.createElement('div');
+      subEl.className = 'sub-title';
+      subEl.textContent = state.subtitle;
+      rollEl.appendChild(subEl);
+    }
+
+    for (const s of (state.sections || [])) {
+      const secEl = document.createElement('div');
+      secEl.className = 'section';
+      const h = document.createElement('div');
+      h.className = 'section-heading';
+      h.textContent = s.heading || '';
+      secEl.appendChild(h);
+
+      const list = document.createElement('div');
+      list.className = 'entries';
+      for (const name of (s.entries || [])) {
+        const item = document.createElement('span');
+        item.className = 'entry';
+        item.textContent = name;
+        list.appendChild(item);
+      }
+      secEl.appendChild(list);
+      rollEl.appendChild(secEl);
+    }
+
+    if (state.ending_message) {
+      const endEl = document.createElement('div');
+      endEl.className = 'ending-box';
+      endEl.textContent = state.ending_message;
+      rollEl.appendChild(endEl);
+    }
+
+    rollEl.classList.remove('rolling');
+    if (state.is_playing) {
+      if (forceRestart || state.playback_seq !== lastSeq) {
+        lastSeq = state.playback_seq;
+      }
+      void rollEl.offsetWidth;
+      rollEl.classList.add('rolling');
+    }
+  }
+
+  function handleWsMessage(data) {
+    if (data.type === 'snapshot') {
+      if (data.credits_roll) state = Object.assign(state, data.credits_roll);
+      render(true);
+    } else if (data.type === 'credits_roll') {
+      if (data.credits) state = Object.assign(state, data.credits);
+      render(true);
+    }
+  }
+
+  render(false);
+  StosupOverlay.connectWebSocket('credits', handleWsMessage);
+</script>
+</body>
+</html>

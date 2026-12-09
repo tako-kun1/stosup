@@ -21,6 +21,7 @@ diag_private.key
 .env
 .env.local
 /website/
+/dev_tools/
 
 # データベース・ローカルデータ
 *.db

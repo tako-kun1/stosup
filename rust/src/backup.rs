@@ -132,7 +132,7 @@ fn sanitize_exported_db_snapshot(snapshot_db: &Path) -> Result<()> {
     conn.execute_batch("PRAGMA trusted_schema = OFF; PRAGMA cell_size_check = ON;")?;
 
     let _ = conn.execute(
-        "DELETE FROM app_settings WHERE key IN ('yt_oauth_tokens', 'yt_oauth_client_secret')",
+        "DELETE FROM app_settings WHERE key IN ('yt_oauth_tokens', 'yt_oauth_client_secret', 'twitcasting_access_token')",
         [],
     );
 

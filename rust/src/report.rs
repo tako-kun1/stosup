@@ -372,6 +372,7 @@ mod tests {
 
     fn mk_raw(id: &str, uid: &str, name: &str, msg: &str, ts: i64) -> RawIncomingComment {
         RawIncomingComment {
+            from_other_channel: false,
             id: id.to_string(),
             platform: PlatformKind::YouTube,
             user_id: uid.to_string(),

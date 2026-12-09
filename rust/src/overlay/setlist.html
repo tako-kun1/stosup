@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Stosup 歌枠セットリスト</title>
+<link rel="icon" href="/favicon.ico" />
+<script src="/overlay/stosup-overlay.js"></script>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%;
+    height: 100%;
+    background: transparent !important;
+    overflow: hidden;
+    font-family: var(--font-family, "BIZ UDPGothic", "Yu Gothic UI", "Meiryo", sans-serif);
+    -webkit-font-smoothing: antialiased;
+  }
+  .board {
+    margin: 16px;
+    width: 420px;
+    max-width: calc(100% - 32px);
+    background: rgba(15, 18, 26, 0.92);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-top: 4px solid var(--accent, #ec4899);
+    border-radius: 12px;
+    padding: 16px 18px;
+    color: #f8fafc;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.42);
+  }
+  .board-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 12px;
+  }
+  .board-title {
+    font-size: 13px;
+    font-weight: 900;
+    letter-spacing: 0.14em;
+    color: var(--accent, #ec4899);
+  }
+  .song-count {
+    font-size: 12px;
+    font-weight: 800;
+    color: #cbd5e1;
+  }
+  .now-box {
+    background: linear-gradient(135deg, rgba(236, 72, 153, 0.22), rgba(56, 189, 248, 0.14));
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    border-radius: 9px;
+    padding: 12px 14px;
+    margin-bottom: 14px;
+  }
+  .now-tag {
+    font-size: 10px;
+    font-weight: 900;
+    letter-spacing: 0.12em;
+    color: var(--accent, #ec4899);
+    margin-bottom: 4px;
+  }
+  .now-title {
+    font-size: 22px;
+    font-weight: 900;
+    color: #ffffff;
+    line-height: 1.3;
+    word-break: break-word;
+  }
+  .now-meta {
+    margin-top: 4px;
+    font-size: 13px;
+    color: #cbd5e1;
+  }
+  .section-label {
+    font-size: 11px;
+    font-weight: 900;
+    letter-spacing: 0.1em;
+    color: #94a3b8;
+    margin: 10px 0 6px;
+  }
+  .song-list {
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    max-height: 280px;
+    overflow: hidden;
+  }
+  .song-item {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+    padding: 6px 10px;
+    border-radius: 6px;
+    background: rgba(255, 255, 255, 0.05);
+    font-size: 14px;
+  }
+  .song-num {
+    font-size: 11px;
+    font-weight: 900;
+    color: var(--accent, #ec4899);
+    font-variant-numeric: tabular-nums;
+    min-width: 22px;
+  }
+  .song-name {
+    font-weight: 700;
+    color: #f8fafc;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    flex: 1;
+  }
+  .song-sub {
+    font-size: 12px;
+    color: #94a3b8;
+    flex-shrink: 0;
+    max-width: 120px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .empty-note {
+    font-size: 13px;
+    color: #64748b;
+    padding: 4px 2px;
+  }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+  <div class="board">
+    <div class="board-head">
+      <div class="board-title" id="boardTitle">LIVE SETLIST</div>
+      <div class="song-count" id="songCount">0 曲</div>
+    </div>
+    <div class="now-box">
+      <div class="now-tag">NOW SINGING</div>
+      <div class="now-title" id="nowTitle">次の曲を準備中...</div>
+      <div class="now-meta" id="nowMeta"></div>
+    </div>
+    <div class="section-label">SUNG LIST</div>
+    <ul class="song-list" id="sungList"></ul>
+    <div id="reqWrap">
+      <div class="section-label" id="reqLabel">NEXT REQUESTS</div>
+      <ul class="song-list" id="reqList"></ul>
+    </div>
+  </div>
+<script>
+  let state = {
+    board_title: 'LIVE SETLIST',
+    current_song: null,
+    sung_songs: [],
+    requests: [],
+    show_requests_on_overlay: true,
+    accent_color: '#EC4899'
+  };
+
+  const boardTitleEl = document.getElementById('boardTitle');
+  const songCountEl = document.getElementById('songCount');
+  const nowTitleEl = document.getElementById('nowTitle');
+  const nowMetaEl = document.getElementById('nowMeta');
+  const sungListEl = document.getElementById('sungList');
+  const reqWrapEl = document.getElementById('reqWrap');
+  const reqListEl = document.getElementById('reqList');
+
+  function render() {
+    document.documentElement.style.setProperty(
+      '--accent',
+      StosupOverlay.safeCssColor(state.accent_color, '#EC4899')
+    );
+    boardTitleEl.textContent = state.board_title || 'LIVE SETLIST';
+    const sung = state.sung_songs || [];
+    const total = sung.length + (state.current_song ? 1 : 0);
+    songCountEl.textContent = `${total} 曲`;
+
+    if (state.current_song) {
+      nowTitleEl.textContent = state.current_song.title || '';
+      const parts = [];
+      if (state.current_song.artist) parts.push(state.current_song.artist);
+      if (state.current_song.requester) parts.push(`Req: ${state.current_song.requester}`);
+      nowMetaEl.textContent = parts.join(' / ');
+      nowMetaEl.classList.toggle('hidden', parts.length === 0);
+    } else {
+      nowTitleEl.textContent = '次の曲を準備中...';
+      nowMetaEl.textContent = '';
+      nowMetaEl.classList.add('hidden');
+    }
+
+    sungListEl.innerHTML = '';
+    const recentSung = sung.slice(-8);
+    if (recentSung.length === 0) {
+      const li = document.createElement('li');
+      li.className = 'empty-note';
+      li.textContent = 'まだ歌唱履歴はありません';
+      sungListEl.appendChild(li);
+    } else {
+      const startIdx = sung.length - recentSung.length + 1;
+      recentSung.forEach((s, i) => {
+        const li = document.createElement('li');
+        li.className = 'song-item';
+        const num = document.createElement('span');
+        num.className = 'song-num';
+        num.textContent = `#${startIdx + i}`;
+        const name = document.createElement('span');
+        name.className = 'song-name';
+        name.textContent = s.title || '';
+        li.appendChild(num);
+        li.appendChild(name);
+        if (s.artist) {
+          const sub = document.createElement('span');
+          sub.className = 'song-sub';
+          sub.textContent = s.artist;
+          li.appendChild(sub);
+        }
+        sungListEl.appendChild(li);
+      });
+    }
+
+    const reqs = state.requests || [];
+    const showReqs = Boolean(state.show_requests_on_overlay) && reqs.length > 0;
+    reqWrapEl.classList.toggle('hidden', !showReqs);
+    reqListEl.innerHTML = '';
+    reqs.slice(0, 5).forEach((s, i) => {
+      const li = document.createElement('li');
+      li.className = 'song-item';
+      const num = document.createElement('span');
+      num.className = 'song-num';
+      num.textContent = `Q${i + 1}`;
+      const name = document.createElement('span');
+      name.className = 'song-name';
+      name.textContent = s.title || '';
+      li.appendChild(num);
+      li.appendChild(name);
+      if (s.requester) {
+        const sub = document.createElement('span');
+        sub.className = 'song-sub';
+        sub.textContent = s.requester;
+        li.appendChild(sub);
+      }
+      reqListEl.appendChild(li);
+    });
+  }
+
+  function handleWsMessage(data) {
+    if (data.type === 'snapshot') {
+      if (data.setlist) state = Object.assign(state, data.setlist);
+      render();
+    } else if (data.type === 'setlist') {
+      if (data.setlist) state = Object.assign(state, data.setlist);
+      render();
+    }
+  }
+
+  render();
+  StosupOverlay.connectWebSocket('setlist', handleWsMessage);
+</script>
+</body>
+</html>

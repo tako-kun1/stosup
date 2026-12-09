@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import '../src/rust/api.dart' as api;
 import '../src/rust/frb_generated.dart';
 import '../src/rust/models.dart';
+import 'connection_detector.dart';
 
 /// UI 再ビルドのスコープを画面・役割ごとに分離するための通知トピック
 enum StosupTopic {
@@ -23,6 +24,8 @@ enum StosupTopic {
   users,
   overlay,
   mods,
+  onAirDeck,
+  stagePlay,
   automation,
   report,
   settings,
@@ -70,6 +73,8 @@ class StosupController extends ChangeNotifier {
     canPostChat: false,
     reconnectAttempt: 0,
   );
+
+  List<ActiveStreamConnection> activeConnections = [];
 
   List<CommentItem> comments = [];
   List<HighlightRule> highlightRules = [];
@@ -195,6 +200,91 @@ class StosupController extends ChangeNotifier {
     queueCustomCss: '',
     mediaCustomCss: '',
     visualStyles: {},
+    commentDisplayMode: 'list',
+    commentAvatarFrame: 'inherit',
+    showPlatformBadges: true,
+  );
+
+  Set<String> readCommentIds = {};
+
+  OnAirTickerConfig onAirTicker = const OnAirTickerConfig(
+    statusLabel: 'ON AIR',
+    statusSublabel: '配信中',
+    statusColor: '#EF4444',
+    showClock: true,
+    showElapsed: true,
+    showTickerBar: true,
+    tickerItems: [
+      '高評価・チャンネル登録よろしくお願いします！',
+      '初見さんも気軽にコメントしてください！',
+    ],
+    tickerSpeedSec: 28,
+    accentColor: '#38BDF8',
+  );
+
+  StageTimerState stageTimer = StageTimerState(
+    mode: StageTimerMode.countdown,
+    label: 'ステージタイマー',
+    isRunning: false,
+    accumulatedMs: 0,
+    targetDurationSec: BigInt.from(1800),
+    pomodoroWorkMin: 25,
+    pomodoroBreakMin: 5,
+    pomodoroIsBreak: false,
+    pomodoroCycle: 1,
+    goalEnabled: true,
+    goalLabel: '目標チャレンジ',
+    goalCurrent: 0,
+    goalTarget: 100,
+    goalUnit: 'pt',
+    goalAutoLink: 'manual',
+    accentColor: '#38BDF8',
+  );
+
+  List<SoundPadItem> soundPads = [];
+
+  CreditsRollState creditsRoll = CreditsRollState(
+    title: 'SPECIAL THANKS',
+    subtitle: '本日のご視聴ありがとうございました！',
+    hostName: '',
+    endingMessage: 'また次回の配信でお会いしましょう！',
+    scrollDurationSec: 35,
+    isPlaying: false,
+    playbackSeq: BigInt.zero,
+    includeSuperchat: true,
+    includeMembers: true,
+    includeFirstTime: true,
+    includeCommenters: true,
+    sections: const [],
+  );
+
+  SetlistState setlist = const SetlistState(
+    boardTitle: 'LIVE SETLIST',
+    sungSongs: [],
+    requests: [],
+    acceptChatRequests: true,
+    requestPrefix: '!req',
+    maxRequests: 30,
+    showRequestsOnOverlay: true,
+    accentColor: '#EC4899',
+  );
+
+  StageArcadeState stageArcade = const StageArcadeState(
+    rouletteTitle: 'トークテーマ抽選',
+    rouletteItems: [
+      '最近ハマっているもの',
+      'リスナーへの逆質問コーナー',
+      'おすすめの食べ物・コンビニ新作',
+      '今年やりたいチャレンジ',
+      '思い出に残っているゲーム・作品',
+      'ちょっとした失敗談・笑い話',
+    ],
+    minigameEnabled: true,
+    allowOmikuji: true,
+    allowDice: true,
+    allowJanken: true,
+    cooldownSec: 5,
+    recentResults: [],
   );
 
   List<String> systemFonts = [];
@@ -341,6 +431,24 @@ class StosupController extends ChangeNotifier {
     hasClientSecret: false,
     isAuthenticated: false,
   );
+
+  TwitCastingAuthStatus twitCastingAuthStatus = const TwitCastingAuthStatus(
+    hasAccessToken: false,
+  );
+
+  /// 自分のチャンネル設定（起動時に読み込むまでは案内を出さないよう setupPrompted: true）
+  OwnChannelConfig ownChannelConfig = const OwnChannelConfig(
+    youtubeInput: '',
+    youtubeChannelId: '',
+    twitchLogin: '',
+    niconicoId: '',
+    twitcastingUserId: '',
+    setupPrompted: true,
+  );
+
+  /// 自分のチャンネル以外の配信（コメント取得のみ）に接続しているか
+  bool get hasOtherChannelConnection =>
+      activeConnections.any((c) => c.isOtherChannel);
 
   UpdateInfo? availableUpdate;
   ReleaseNotesInfo? pendingStartupReleaseNotes;
@@ -543,6 +651,15 @@ class StosupController extends ChangeNotifier {
       api.getModsFolderPath(),
       api.getUiPreferences(),
       api.getOverlayClientStats(),
+      api.getReadCommentIds(),
+      api.getOnAirTicker(),
+      api.getStageTimer(),
+      api.listSoundPads(),
+      api.getCreditsRoll(),
+      api.getSetlist(),
+      api.getStageArcade(),
+      api.getTwitcastingAuthStatus(),
+      api.listActiveConnections(),
     ]);
 
     connectionState = results[0] as ConnectionStateDto;
@@ -572,6 +689,19 @@ class StosupController extends ChangeNotifier {
     modsFolderPath = results[24] as String;
     uiPreferences = results[25] as UiPreferences;
     overlayClientStats = results[26] as OverlayClientStats;
+    readCommentIds = Set<String>.from(results[27] as List<String>);
+    onAirTicker = results[28] as OnAirTickerConfig;
+    stageTimer = results[29] as StageTimerState;
+    soundPads = List<SoundPadItem>.from(results[30] as List<SoundPadItem>);
+    creditsRoll = results[31] as CreditsRollState;
+    setlist = results[32] as SetlistState;
+    stageArcade = results[33] as StageArcadeState;
+    twitCastingAuthStatus = results[34] as TwitCastingAuthStatus;
+    activeConnections =
+        List<ActiveStreamConnection>.from(results[35] as List<ActiveStreamConnection>);
+    try {
+      ownChannelConfig = await api.getOwnChannelConfig();
+    } catch (_) {}
   }
 
   /// 起動直後のバックグラウンドで重い補助データ（フォント列挙・ipconfig・全ユーザー・抽選履歴）を個別に非同期ロード
@@ -938,6 +1068,47 @@ class StosupController extends ChangeNotifier {
             StosupTopic.overlay,
           ]);
         }
+      case AppEventKind.onAirTickerUpdated:
+        if (ev.onAirTicker != null) {
+          onAirTicker = ev.onAirTicker!;
+          _notifyTopics(const [StosupTopic.onAirDeck]);
+        }
+      case AppEventKind.stageTimerUpdated:
+        if (ev.stageTimer != null) {
+          stageTimer = ev.stageTimer!;
+          _notifyTopics(const [StosupTopic.onAirDeck, StosupTopic.shell]);
+        }
+      case AppEventKind.soundPadsUpdated:
+        if (ev.soundPads != null) {
+          soundPads = List<SoundPadItem>.from(ev.soundPads!);
+          _notifyTopics(const [StosupTopic.onAirDeck]);
+        }
+      case AppEventKind.creditsRollUpdated:
+        if (ev.creditsRoll != null) {
+          creditsRoll = ev.creditsRoll!;
+          _notifyTopics(const [StosupTopic.stagePlay]);
+        }
+      case AppEventKind.setlistUpdated:
+        if (ev.setlist != null) {
+          setlist = ev.setlist!;
+          _notifyTopics(const [StosupTopic.stagePlay, StosupTopic.shell]);
+        }
+      case AppEventKind.stageArcadeUpdated:
+        if (ev.stageArcade != null) {
+          stageArcade = ev.stageArcade!;
+          _notifyTopics(const [StosupTopic.stagePlay]);
+        }
+      case AppEventKind.readCommentsUpdated:
+        if (ev.readCommentIds != null) {
+          readCommentIds = Set<String>.from(ev.readCommentIds!);
+          _notifyTopics(const [StosupTopic.comments]);
+        }
+      case AppEventKind.activeConnectionsUpdated:
+        if (ev.activeConnections != null) {
+          activeConnections =
+              List<ActiveStreamConnection>.from(ev.activeConnections!);
+          _notifyTopics(const [StosupTopic.shell, StosupTopic.comments]);
+        }
       case AppEventKind.systemNotice:
         if (ev.noticeMessage != null) {
           onNotice?.call(ev.noticeLevel ?? 'info', ev.noticeMessage!);
@@ -981,12 +1152,75 @@ class StosupController extends ChangeNotifier {
 
   // ==================== 配信接続・コメント ====================
 
+  /// 入力されたリンク・IDから接続先を自動判別する（判別不能なら null）
+  ConnectionMode? detectModeFor(String input) => detectConnectionMode(
+        input,
+        hasTwitCastingToken: twitCastingAuthStatus.hasAccessToken,
+      );
+
+  static const _undetectableNotice =
+      '接続先を判別できませんでした。YouTube・Twitch・ニコニコ生放送・ツイキャスの配信ページのリンクを貼り付けてください';
+
+  /// リンクを見て接続先を自動選択して接続する
+  Future<void> connectAuto(String input) async {
+    final trimmed = input.trim();
+    if (trimmed.isEmpty) {
+      onNotice?.call('warning', '配信ページのリンクを入力してください');
+      return;
+    }
+    final mode = detectModeFor(trimmed);
+    if (mode == null) {
+      onNotice?.call('warning', _undetectableNotice);
+      return;
+    }
+    return connectYouTube(normalizeConnectionInput(trimmed), mode);
+  }
+
+  /// リンクを見て接続先を自動選択して同時接続に追加する
+  Future<void> addStreamConnectionAuto(String input) async {
+    final trimmed = input.trim();
+    if (trimmed.isEmpty) {
+      onNotice?.call('warning', '追加接続する配信ページのリンクを入力してください');
+      return;
+    }
+    final mode = detectModeFor(trimmed);
+    if (mode == null) {
+      onNotice?.call('warning', _undetectableNotice);
+      return;
+    }
+    return addStreamConnection(normalizeConnectionInput(trimmed), mode);
+  }
+
   Future<void> connectYouTube(String urlOrId, ConnectionMode mode) async {
+    final trimmed = urlOrId.trim();
+    final lower = trimmed.toLowerCase();
+    if (mode == ConnectionMode.twitchIrc || lower.contains('twitch.tv/')) {
+      return connectTwitch(trimmed);
+    }
+    if (mode == ConnectionMode.niconicoLive ||
+        lower.contains('live.nicovideo.jp/') ||
+        lower.contains('live2.nicovideo.jp/') ||
+        lower.contains('nico.ms/lv') ||
+        RegExp(r'^lv[0-9]{1,18}$').hasMatch(lower)) {
+      return connectNiconico(trimmed);
+    }
+    if (mode == ConnectionMode.twitCastingPublic ||
+        mode == ConnectionMode.twitCastingApi ||
+        lower.contains('twitcasting.tv/')) {
+      final tcMode = mode == ConnectionMode.twitCastingApi
+          ? ConnectionMode.twitCastingApi
+          : (mode == ConnectionMode.twitCastingPublic
+              ? ConnectionMode.twitCastingPublic
+              : (twitCastingAuthStatus.hasAccessToken
+                  ? ConnectionMode.twitCastingApi
+                  : ConnectionMode.twitCastingPublic));
+      return connectTwitCasting(trimmed, tcMode);
+    }
     isConnecting = true;
     notifyListeners();
     try {
       connectionState = await api.connectYoutube(
-        urlOrVideoId: urlOrId,
+        urlOrVideoId: trimmed,
         mode: mode,
       );
       users = await api.listUsers();
@@ -997,6 +1231,163 @@ class StosupController extends ChangeNotifier {
     } finally {
       isConnecting = false;
       notifyListeners();
+    }
+  }
+
+  Future<void> connectTwitch(String channelOrUrl) async {
+    isConnecting = true;
+    notifyListeners();
+    try {
+      connectionState = await api.connectTwitch(channelOrUrl: channelOrUrl);
+      users = await api.listUsers();
+      _usersEpoch++;
+      onNotice?.call('success', 'Twitch チャットに接続しました: ${connectionState.streamTitle}');
+    } catch (e) {
+      onNotice?.call('error', e.toString());
+    } finally {
+      isConnecting = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> connectNiconico(String urlOrLiveId) async {
+    isConnecting = true;
+    notifyListeners();
+    try {
+      connectionState = await api.connectNiconico(urlOrLiveId: urlOrLiveId);
+      users = await api.listUsers();
+      _usersEpoch++;
+      onNotice?.call('success', 'ニコニコ生放送に接続しました: ${connectionState.streamTitle}');
+    } catch (e) {
+      onNotice?.call('error', e.toString());
+    } finally {
+      isConnecting = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> connectTwitCasting(
+    String urlOrUserId,
+    ConnectionMode mode,
+  ) async {
+    isConnecting = true;
+    notifyListeners();
+    try {
+      connectionState = await api.connectTwitcasting(
+        urlOrUserId: urlOrUserId,
+        mode: mode,
+      );
+      users = await api.listUsers();
+      _usersEpoch++;
+      onNotice?.call('success', 'ツイキャスに接続しました: ${connectionState.streamTitle}');
+    } catch (e) {
+      onNotice?.call('error', e.toString());
+    } finally {
+      isConnecting = false;
+      notifyListeners();
+    }
+  }
+
+  /// 自分のチャンネルを保存する（空欄のサイトは未登録）。成功したら true
+  Future<bool> saveOwnChannelConfig({
+    required String youtube,
+    required String twitch,
+    required String niconico,
+    required String twitcasting,
+  }) async {
+    try {
+      ownChannelConfig = await api.saveOwnChannelConfig(
+        youtube: youtube,
+        twitch: twitch,
+        niconico: niconico,
+        twitcasting: twitcasting,
+      );
+      _notifyTopics(const [StosupTopic.settings, StosupTopic.shell]);
+      onNotice?.call(
+        'success',
+        '自分のチャンネルを保存しました（次に接続する配信から反映されます）',
+      );
+      return true;
+    } catch (e) {
+      onNotice?.call('error', e.toString());
+      return false;
+    }
+  }
+
+  /// 初回起動時の「自分のチャンネル」案内をスキップする
+  Future<void> skipOwnChannelSetup() async {
+    ownChannelConfig = OwnChannelConfig(
+      youtubeInput: ownChannelConfig.youtubeInput,
+      youtubeChannelId: ownChannelConfig.youtubeChannelId,
+      twitchLogin: ownChannelConfig.twitchLogin,
+      niconicoId: ownChannelConfig.niconicoId,
+      twitcastingUserId: ownChannelConfig.twitcastingUserId,
+      setupPrompted: true,
+    );
+    _notifyTopics(const [StosupTopic.shell]);
+    try {
+      ownChannelConfig = await api.skipOwnChannelSetup();
+    } catch (_) {}
+  }
+
+  Future<void> saveTwitCastingAccessToken(String? token) async {
+    try {
+      twitCastingAuthStatus =
+          await api.saveTwitcastingAccessToken(accessToken: token);
+      _notifyTopics(const [StosupTopic.settings]);
+      onNotice?.call(
+        'success',
+        twitCastingAuthStatus.hasAccessToken
+            ? 'ツイキャス公式 API v2 アクセストークンを暗号化保存しました'
+            : 'ツイキャス公式 API v2 アクセストークンを削除しました',
+      );
+    } catch (e) {
+      onNotice?.call('error', e.toString());
+    }
+  }
+
+  Future<void> addStreamConnection(String urlOrId, ConnectionMode mode) async {
+    final trimmed = urlOrId.trim();
+    if (trimmed.isEmpty) {
+      onNotice?.call('warning', '追加接続する配信URL・ID・チャンネル名を入力してください');
+      return;
+    }
+    isConnecting = true;
+    notifyListeners();
+    try {
+      activeConnections = await api.addStreamConnection(
+        urlOrId: trimmed,
+        mode: mode,
+      );
+      connectionState = await api.getConnectionState();
+      users = await api.listUsers();
+      _usersEpoch++;
+      onNotice?.call(
+        'success',
+        '同時接続を追加しました（現在 ${activeConnections.length} 配信を統合中）',
+      );
+    } catch (e) {
+      onNotice?.call('error', e.toString());
+    } finally {
+      isConnecting = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> disconnectStreamById(String connectionId) async {
+    try {
+      activeConnections =
+          await api.disconnectStreamById(connectionId: connectionId);
+      connectionState = await api.getConnectionState();
+      _notifyTopics(const [StosupTopic.shell, StosupTopic.comments]);
+      onNotice?.call(
+        'info',
+        activeConnections.isEmpty
+            ? 'すべての配信から切断しました'
+            : '選択した配信を切断しました（残り ${activeConnections.length} 配信）',
+      );
+    } catch (e) {
+      onNotice?.call('error', e.toString());
     }
   }
 
@@ -1774,6 +2165,9 @@ class StosupController extends ChangeNotifier {
         queueCustomCss: c.queueCustomCss,
         mediaCustomCss: c.mediaCustomCss,
         visualStyles: c.visualStyles,
+        commentDisplayMode: c.commentDisplayMode,
+        commentAvatarFrame: c.commentAvatarFrame,
+        showPlatformBadges: c.showPlatformBadges,
       ),
       notice: bgColor == 'transparent'
           ? 'リアクションステージの背景色を透過に戻しました'
@@ -2755,6 +3149,325 @@ class StosupController extends ChangeNotifier {
       }
     } catch (e) {
       await refreshModScriptLogs();
+      onNotice?.call('error', e.toString());
+    }
+  }
+
+  // ==================== パック1: 読了チェック（既読スタンプ） ====================
+
+  bool isCommentRead(String commentId) => readCommentIds.contains(commentId);
+
+  Future<void> toggleCommentRead(String commentId) async {
+    try {
+      final ids = await api.toggleCommentRead(commentId: commentId);
+      readCommentIds = Set<String>.from(ids);
+      _notifyTopics(const [StosupTopic.comments]);
+    } catch (e) {
+      onNotice?.call('error', e.toString());
+    }
+  }
+
+  Future<void> markCommentsRead(List<String> commentIds) async {
+    if (commentIds.isEmpty) return;
+    try {
+      final ids = await api.markCommentsRead(commentIds: commentIds);
+      readCommentIds = Set<String>.from(ids);
+      _notifyTopics(const [StosupTopic.comments]);
+      onNotice?.call('success', '${commentIds.length}件のコメントを既読にしました');
+    } catch (e) {
+      onNotice?.call('error', e.toString());
+    }
+  }
+
+  Future<void> clearReadComments() async {
+    try {
+      final ids = await api.clearReadComments();
+      readCommentIds = Set<String>.from(ids);
+      _notifyTopics(const [StosupTopic.comments]);
+      onNotice?.call('info', '既読マークをすべてリセットしました');
+    } catch (e) {
+      onNotice?.call('error', e.toString());
+    }
+  }
+
+  // ==================== パック2: オンエアデッキ ====================
+
+  Future<void> saveOnAirTicker(OnAirTickerConfig config) async {
+    try {
+      onAirTicker = await api.saveOnAirTicker(config: config);
+      _notifyTopics(const [StosupTopic.onAirDeck]);
+      onNotice?.call('success', 'オンエアティッカー設定を保存しました');
+    } catch (e) {
+      onNotice?.call('error', e.toString());
+    }
+  }
+
+  Future<void> resetOnAirTickerElapsed() async {
+    try {
+      onAirTicker = await api.resetOnAirTickerElapsed();
+      _notifyTopics(const [StosupTopic.onAirDeck]);
+      onNotice?.call('info', '配信経過時間を 00:00:00 からリスタートしました');
+    } catch (e) {
+      onNotice?.call('error', e.toString());
+    }
+  }
+
+  Future<void> saveStageTimer(StageTimerState state) async {
+    try {
+      stageTimer = await api.saveStageTimer(state: state);
+      _notifyTopics(const [StosupTopic.onAirDeck, StosupTopic.shell]);
+      onNotice?.call('success', 'ステージタイマー・達成ゲージ設定を保存しました');
+    } catch (e) {
+      onNotice?.call('error', e.toString());
+    }
+  }
+
+  Future<void> startStageTimer() async {
+    try {
+      stageTimer = await api.stageTimerStart();
+      _notifyTopics(const [StosupTopic.onAirDeck, StosupTopic.shell]);
+    } catch (e) {
+      onNotice?.call('error', e.toString());
+    }
+  }
+
+  Future<void> pauseStageTimer() async {
+    try {
+      stageTimer = await api.stageTimerPause();
+      _notifyTopics(const [StosupTopic.onAirDeck, StosupTopic.shell]);
+    } catch (e) {
+      onNotice?.call('error', e.toString());
+    }
+  }
+
+  Future<void> resetStageTimer() async {
+    try {
+      stageTimer = await api.stageTimerReset();
+      _notifyTopics(const [StosupTopic.onAirDeck, StosupTopic.shell]);
+    } catch (e) {
+      onNotice?.call('error', e.toString());
+    }
+  }
+
+  Future<void> adjustStageTimerSeconds(int deltaSec) async {
+    try {
+      stageTimer = await api.stageTimerAdjustSeconds(deltaSec: deltaSec);
+      _notifyTopics(const [StosupTopic.onAirDeck]);
+    } catch (e) {
+      onNotice?.call('error', e.toString());
+    }
+  }
+
+  Future<void> nextStagePomodoroPhase() async {
+    try {
+      stageTimer = await api.stageTimerNextPomodoro();
+      _notifyTopics(const [StosupTopic.onAirDeck]);
+    } catch (e) {
+      onNotice?.call('error', e.toString());
+    }
+  }
+
+  Future<void> adjustStageGoal(int delta) async {
+    try {
+      stageTimer = await api.stageTimerAdjustGoal(delta: delta);
+      _notifyTopics(const [StosupTopic.onAirDeck]);
+    } catch (e) {
+      onNotice?.call('error', e.toString());
+    }
+  }
+
+  Future<void> upsertSoundPad(SoundPadItem item) async {
+    try {
+      soundPads = await api.upsertSoundPad(item: item);
+      _notifyTopics(const [StosupTopic.onAirDeck]);
+      onNotice?.call('success', 'SE パッド「${item.name}」を保存しました');
+    } catch (e) {
+      onNotice?.call('error', e.toString());
+    }
+  }
+
+  Future<void> deleteSoundPad(String id) async {
+    try {
+      soundPads = await api.deleteSoundPad(id: id);
+      _notifyTopics(const [StosupTopic.onAirDeck]);
+      onNotice?.call('info', 'SE パッドを削除しました');
+    } catch (e) {
+      onNotice?.call('error', e.toString());
+    }
+  }
+
+  Future<void> triggerSoundPad(String id) async {
+    try {
+      await api.triggerSoundPad(id: id);
+    } catch (e) {
+      onNotice?.call('error', e.toString());
+    }
+  }
+
+  // ==================== パック3: ステージ企画 ====================
+
+  Future<void> saveCreditsRoll(CreditsRollState state) async {
+    try {
+      creditsRoll = await api.saveCreditsRoll(state: state);
+      _notifyTopics(const [StosupTopic.stagePlay]);
+      onNotice?.call('success', 'クレジットロール設定を保存しました');
+    } catch (e) {
+      onNotice?.call('error', e.toString());
+    }
+  }
+
+  Future<void> buildCreditsFromSession() async {
+    try {
+      creditsRoll = await api.buildCreditsFromSession();
+      _notifyTopics(const [StosupTopic.stagePlay]);
+      final totalNames = creditsRoll.sections.fold<int>(
+        0,
+        (acc, s) => acc + s.entries.length,
+      );
+      onNotice?.call(
+        'success',
+        '配信履歴からクレジットを生成しました（${creditsRoll.sections.length}セクション / 延べ$totalNames名）',
+      );
+    } catch (e) {
+      onNotice?.call('error', e.toString());
+    }
+  }
+
+  Future<void> playCreditsRoll() async {
+    try {
+      creditsRoll = await api.playCreditsRoll();
+      _notifyTopics(const [StosupTopic.stagePlay]);
+      onNotice?.call('success', 'クレジットロールの再生を開始しました');
+    } catch (e) {
+      onNotice?.call('error', e.toString());
+    }
+  }
+
+  Future<void> stopCreditsRoll() async {
+    try {
+      creditsRoll = await api.stopCreditsRoll();
+      _notifyTopics(const [StosupTopic.stagePlay]);
+      onNotice?.call('info', 'クレジットロールを停止しました');
+    } catch (e) {
+      onNotice?.call('error', e.toString());
+    }
+  }
+
+  Future<void> saveSetlist(SetlistState state) async {
+    try {
+      setlist = await api.saveSetlist(state: state);
+      _notifyTopics(const [StosupTopic.stagePlay, StosupTopic.shell]);
+      onNotice?.call('success', '歌枠セットリスト設定を保存しました');
+    } catch (e) {
+      onNotice?.call('error', e.toString());
+    }
+  }
+
+  Future<void> setlistSetCurrentSong(
+    String title, {
+    String artist = '',
+    String requester = '',
+  }) async {
+    try {
+      setlist = await api.setlistSetCurrentSong(
+        title: title,
+        artist: artist,
+        requester: requester,
+      );
+      _notifyTopics(const [StosupTopic.stagePlay, StosupTopic.shell]);
+    } catch (e) {
+      onNotice?.call('error', e.toString());
+    }
+  }
+
+  Future<void> setlistAddRequest(
+    String title, {
+    String artist = '',
+    String requester = '',
+  }) async {
+    try {
+      setlist = await api.setlistAddRequest(
+        title: title,
+        artist: artist,
+        requester: requester,
+      );
+      _notifyTopics(const [StosupTopic.stagePlay]);
+    } catch (e) {
+      onNotice?.call('error', e.toString());
+    }
+  }
+
+  Future<void> setlistPromoteRequest(String songId) async {
+    try {
+      setlist = await api.setlistPromoteRequest(songId: songId);
+      _notifyTopics(const [StosupTopic.stagePlay, StosupTopic.shell]);
+    } catch (e) {
+      onNotice?.call('error', e.toString());
+    }
+  }
+
+  Future<void> setlistFinishCurrent() async {
+    try {
+      setlist = await api.setlistFinishCurrent();
+      _notifyTopics(const [StosupTopic.stagePlay, StosupTopic.shell]);
+    } catch (e) {
+      onNotice?.call('error', e.toString());
+    }
+  }
+
+  Future<void> setlistRemoveRequest(String songId) async {
+    try {
+      setlist = await api.setlistRemoveRequest(songId: songId);
+      _notifyTopics(const [StosupTopic.stagePlay]);
+    } catch (e) {
+      onNotice?.call('error', e.toString());
+    }
+  }
+
+  Future<void> setlistRemoveSung(String songId) async {
+    try {
+      setlist = await api.setlistRemoveSung(songId: songId);
+      _notifyTopics(const [StosupTopic.stagePlay]);
+    } catch (e) {
+      onNotice?.call('error', e.toString());
+    }
+  }
+
+  Future<void> setlistClearAll() async {
+    try {
+      setlist = await api.setlistClearAll();
+      _notifyTopics(const [StosupTopic.stagePlay, StosupTopic.shell]);
+      onNotice?.call('info', 'セットリストをクリアしました');
+    } catch (e) {
+      onNotice?.call('error', e.toString());
+    }
+  }
+
+  Future<void> saveStageArcade(StageArcadeState state) async {
+    try {
+      stageArcade = await api.saveStageArcade(state: state);
+      _notifyTopics(const [StosupTopic.stagePlay]);
+      onNotice?.call('success', 'ルーレット・ミニゲーム設定を保存しました');
+    } catch (e) {
+      onNotice?.call('error', e.toString());
+    }
+  }
+
+  Future<void> spinTopicRoulette() async {
+    try {
+      stageArcade = await api.spinTopicRoulette();
+      _notifyTopics(const [StosupTopic.stagePlay]);
+    } catch (e) {
+      onNotice?.call('error', e.toString());
+    }
+  }
+
+  Future<void> clearStageArcadeDisplay() async {
+    try {
+      stageArcade = await api.clearStageArcadeDisplay();
+      _notifyTopics(const [StosupTopic.stagePlay]);
+      onNotice?.call('info', 'ルーレット・ミニゲーム表示をクリアしました');
+    } catch (e) {
       onNotice?.call('error', e.toString());
     }
   }

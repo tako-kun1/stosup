@@ -63,6 +63,80 @@ pub async fn connect_youtube(
         .map_err(|e| e.to_string())
 }
 
+pub async fn connect_twitch(channel_or_url: String) -> Result<ConnectionStateDto, String> {
+    let runtime = get_runtime().map_err(|e| e.to_string())?;
+    runtime
+        .connect_twitch(&channel_or_url)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub async fn connect_niconico(url_or_live_id: String) -> Result<ConnectionStateDto, String> {
+    let runtime = get_runtime().map_err(|e| e.to_string())?;
+    runtime
+        .connect_niconico(&url_or_live_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub async fn connect_twitcasting(
+    url_or_user_id: String,
+    mode: ConnectionMode,
+) -> Result<ConnectionStateDto, String> {
+    let runtime = get_runtime().map_err(|e| e.to_string())?;
+    runtime
+        .connect_twitcasting(&url_or_user_id, mode)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub async fn get_twitcasting_auth_status() -> Result<TwitCastingAuthStatus, String> {
+    let runtime = get_runtime().map_err(|e| e.to_string())?;
+    runtime
+        .get_twitcasting_auth_status()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub async fn save_twitcasting_access_token(
+    access_token: Option<String>,
+) -> Result<TwitCastingAuthStatus, String> {
+    let runtime = get_runtime().map_err(|e| e.to_string())?;
+    runtime
+        .save_twitcasting_access_token(access_token)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// 自分のチャンネル設定を取得する
+pub async fn get_own_channel_config() -> Result<OwnChannelConfig, String> {
+    let runtime = get_runtime().map_err(|e| e.to_string())?;
+    Ok(runtime.get_own_channel_config().await)
+}
+
+/// 自分のチャンネル設定を保存する（空欄のサイトは未登録。YouTube はチャンネル ID を自動解決）
+pub async fn save_own_channel_config(
+    youtube: String,
+    twitch: String,
+    niconico: String,
+    twitcasting: String,
+) -> Result<OwnChannelConfig, String> {
+    let runtime = get_runtime().map_err(|e| e.to_string())?;
+    runtime
+        .save_own_channel_config(&youtube, &twitch, &niconico, &twitcasting)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// 初回起動時の「自分のチャンネル」案内をスキップする
+pub async fn skip_own_channel_setup() -> Result<OwnChannelConfig, String> {
+    let runtime = get_runtime().map_err(|e| e.to_string())?;
+    runtime
+        .mark_own_channel_setup_prompted()
+        .await
+        .map_err(|e| e.to_string())
+}
+
 pub async fn connect_demo(
     session_name: String,
     auto_generate: bool,
@@ -78,6 +152,32 @@ pub async fn disconnect_stream() -> Result<(), String> {
     let runtime = get_runtime().map_err(|e| e.to_string())?;
     runtime.disconnect_current().await;
     Ok(())
+}
+
+pub async fn list_active_connections() -> Result<Vec<ActiveStreamConnection>, String> {
+    let runtime = get_runtime().map_err(|e| e.to_string())?;
+    Ok(runtime.list_active_connections().await)
+}
+
+pub async fn add_stream_connection(
+    url_or_id: String,
+    mode: ConnectionMode,
+) -> Result<Vec<ActiveStreamConnection>, String> {
+    let runtime = get_runtime().map_err(|e| e.to_string())?;
+    runtime
+        .add_stream_connection(&url_or_id, mode)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub async fn disconnect_stream_by_id(
+    connection_id: String,
+) -> Result<Vec<ActiveStreamConnection>, String> {
+    let runtime = get_runtime().map_err(|e| e.to_string())?;
+    runtime
+        .disconnect_stream_by_id(&connection_id)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 pub async fn get_connection_state() -> Result<ConnectionStateDto, String> {
@@ -125,6 +225,7 @@ pub async fn send_demo_comment(
     let initial = name.chars().next().unwrap_or('T').to_string();
 
     let raw = RawIncomingComment {
+        from_other_channel: false,
         id: uuid::Uuid::new_v4().to_string(),
         platform: PlatformKind::Demo,
         user_id: uid,
@@ -1446,4 +1547,263 @@ pub async fn import_overlay_style_json_with_dialog() -> Result<Option<String>, S
         }
         None => Ok(None),
     }
+}
+
+// ==================== パック1: 読了チェック（既読スタンプ） ====================
+
+pub async fn get_read_comment_ids() -> Result<Vec<String>, String> {
+    let runtime = get_runtime().map_err(|e| e.to_string())?;
+    Ok(runtime.get_read_comment_ids().await)
+}
+
+pub async fn toggle_comment_read(comment_id: String) -> Result<Vec<String>, String> {
+    let runtime = get_runtime().map_err(|e| e.to_string())?;
+    Ok(runtime.toggle_comment_read(comment_id).await)
+}
+
+pub async fn mark_comments_read(comment_ids: Vec<String>) -> Result<Vec<String>, String> {
+    let runtime = get_runtime().map_err(|e| e.to_string())?;
+    Ok(runtime.mark_comments_read(comment_ids).await)
+}
+
+pub async fn clear_read_comments() -> Result<Vec<String>, String> {
+    let runtime = get_runtime().map_err(|e| e.to_string())?;
+    Ok(runtime.clear_read_comments().await)
+}
+
+// ==================== パック2: オンエアデッキ ====================
+
+pub async fn get_on_air_ticker() -> Result<OnAirTickerConfig, String> {
+    let runtime = get_runtime().map_err(|e| e.to_string())?;
+    Ok(runtime.get_on_air_ticker().await)
+}
+
+pub async fn save_on_air_ticker(config: OnAirTickerConfig) -> Result<OnAirTickerConfig, String> {
+    let runtime = get_runtime().map_err(|e| e.to_string())?;
+    runtime
+        .save_on_air_ticker(config)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub async fn reset_on_air_ticker_elapsed() -> Result<OnAirTickerConfig, String> {
+    let runtime = get_runtime().map_err(|e| e.to_string())?;
+    runtime
+        .reset_on_air_ticker_elapsed()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub async fn get_stage_timer() -> Result<StageTimerState, String> {
+    let runtime = get_runtime().map_err(|e| e.to_string())?;
+    Ok(runtime.get_stage_timer().await)
+}
+
+pub async fn save_stage_timer(state: StageTimerState) -> Result<StageTimerState, String> {
+    let runtime = get_runtime().map_err(|e| e.to_string())?;
+    runtime
+        .save_stage_timer(state)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub async fn stage_timer_start() -> Result<StageTimerState, String> {
+    let runtime = get_runtime().map_err(|e| e.to_string())?;
+    runtime.stage_timer_start().await.map_err(|e| e.to_string())
+}
+
+pub async fn stage_timer_pause() -> Result<StageTimerState, String> {
+    let runtime = get_runtime().map_err(|e| e.to_string())?;
+    runtime.stage_timer_pause().await.map_err(|e| e.to_string())
+}
+
+pub async fn stage_timer_reset() -> Result<StageTimerState, String> {
+    let runtime = get_runtime().map_err(|e| e.to_string())?;
+    runtime.stage_timer_reset().await.map_err(|e| e.to_string())
+}
+
+pub async fn stage_timer_adjust_seconds(delta_sec: i64) -> Result<StageTimerState, String> {
+    let runtime = get_runtime().map_err(|e| e.to_string())?;
+    runtime
+        .stage_timer_adjust_seconds(delta_sec)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub async fn stage_timer_next_pomodoro() -> Result<StageTimerState, String> {
+    let runtime = get_runtime().map_err(|e| e.to_string())?;
+    runtime
+        .stage_timer_next_pomodoro()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub async fn stage_timer_adjust_goal(delta: i64) -> Result<StageTimerState, String> {
+    let runtime = get_runtime().map_err(|e| e.to_string())?;
+    runtime
+        .stage_timer_adjust_goal(delta)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub async fn list_sound_pads() -> Result<Vec<SoundPadItem>, String> {
+    let runtime = get_runtime().map_err(|e| e.to_string())?;
+    Ok(runtime.list_sound_pads().await)
+}
+
+pub async fn upsert_sound_pad(item: SoundPadItem) -> Result<Vec<SoundPadItem>, String> {
+    let runtime = get_runtime().map_err(|e| e.to_string())?;
+    runtime
+        .upsert_sound_pad(item)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub async fn delete_sound_pad(id: String) -> Result<Vec<SoundPadItem>, String> {
+    let runtime = get_runtime().map_err(|e| e.to_string())?;
+    runtime
+        .delete_sound_pad(id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub async fn trigger_sound_pad(id: String) -> Result<(), String> {
+    let runtime = get_runtime().map_err(|e| e.to_string())?;
+    runtime
+        .trigger_sound_pad(id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+// ==================== パック3: ステージ企画 ====================
+
+pub async fn get_credits_roll() -> Result<CreditsRollState, String> {
+    let runtime = get_runtime().map_err(|e| e.to_string())?;
+    Ok(runtime.get_credits_roll().await)
+}
+
+pub async fn save_credits_roll(state: CreditsRollState) -> Result<CreditsRollState, String> {
+    let runtime = get_runtime().map_err(|e| e.to_string())?;
+    runtime
+        .save_credits_roll(state)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub async fn build_credits_from_session() -> Result<CreditsRollState, String> {
+    let runtime = get_runtime().map_err(|e| e.to_string())?;
+    runtime
+        .build_credits_from_session()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub async fn play_credits_roll() -> Result<CreditsRollState, String> {
+    let runtime = get_runtime().map_err(|e| e.to_string())?;
+    runtime.play_credits_roll().await.map_err(|e| e.to_string())
+}
+
+pub async fn stop_credits_roll() -> Result<CreditsRollState, String> {
+    let runtime = get_runtime().map_err(|e| e.to_string())?;
+    runtime.stop_credits_roll().await.map_err(|e| e.to_string())
+}
+
+pub async fn get_setlist() -> Result<SetlistState, String> {
+    let runtime = get_runtime().map_err(|e| e.to_string())?;
+    Ok(runtime.get_setlist().await)
+}
+
+pub async fn save_setlist(state: SetlistState) -> Result<SetlistState, String> {
+    let runtime = get_runtime().map_err(|e| e.to_string())?;
+    runtime.save_setlist(state).await.map_err(|e| e.to_string())
+}
+
+pub async fn setlist_set_current_song(
+    title: String,
+    artist: String,
+    requester: String,
+) -> Result<SetlistState, String> {
+    let runtime = get_runtime().map_err(|e| e.to_string())?;
+    runtime
+        .setlist_set_current_song(title, artist, requester)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub async fn setlist_add_request(
+    title: String,
+    artist: String,
+    requester: String,
+) -> Result<SetlistState, String> {
+    let runtime = get_runtime().map_err(|e| e.to_string())?;
+    runtime
+        .setlist_add_request(title, artist, requester)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub async fn setlist_promote_request(song_id: String) -> Result<SetlistState, String> {
+    let runtime = get_runtime().map_err(|e| e.to_string())?;
+    runtime
+        .setlist_promote_request(song_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub async fn setlist_finish_current() -> Result<SetlistState, String> {
+    let runtime = get_runtime().map_err(|e| e.to_string())?;
+    runtime
+        .setlist_finish_current()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub async fn setlist_remove_request(song_id: String) -> Result<SetlistState, String> {
+    let runtime = get_runtime().map_err(|e| e.to_string())?;
+    runtime
+        .setlist_remove_request(song_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub async fn setlist_remove_sung(song_id: String) -> Result<SetlistState, String> {
+    let runtime = get_runtime().map_err(|e| e.to_string())?;
+    runtime
+        .setlist_remove_sung(song_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub async fn setlist_clear_all() -> Result<SetlistState, String> {
+    let runtime = get_runtime().map_err(|e| e.to_string())?;
+    runtime.setlist_clear_all().await.map_err(|e| e.to_string())
+}
+
+pub async fn get_stage_arcade() -> Result<StageArcadeState, String> {
+    let runtime = get_runtime().map_err(|e| e.to_string())?;
+    Ok(runtime.get_stage_arcade().await)
+}
+
+pub async fn save_stage_arcade(state: StageArcadeState) -> Result<StageArcadeState, String> {
+    let runtime = get_runtime().map_err(|e| e.to_string())?;
+    runtime
+        .save_stage_arcade(state)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub async fn spin_topic_roulette() -> Result<StageArcadeState, String> {
+    let runtime = get_runtime().map_err(|e| e.to_string())?;
+    runtime
+        .spin_topic_roulette()
+        .await
+        .map_err(|e| e.to_string())
+}
+
+pub async fn clear_stage_arcade_display() -> Result<StageArcadeState, String> {
+    let runtime = get_runtime().map_err(|e| e.to_string())?;
+    runtime
+        .clear_stage_arcade_display()
+        .await
+        .map_err(|e| e.to_string())
 }

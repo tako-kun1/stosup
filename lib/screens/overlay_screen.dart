@@ -76,6 +76,9 @@ class _OverlayScreenState extends State<OverlayScreen>
   late int _maxItems;
   late bool _showIcons;
   late bool _showTimestamps;
+  late bool _showPlatformBadges;
+  late String _commentDisplayMode;
+  late String _commentAvatarFrame;
   late String _defaultBg;
   late String _defaultText;
   late String _commentsTheme;
@@ -236,6 +239,9 @@ class _OverlayScreenState extends State<OverlayScreen>
     _maxItems = cfg.commentMaxItems;
     _showIcons = cfg.showIcons;
     _showTimestamps = cfg.showTimestamps;
+    _showPlatformBadges = cfg.showPlatformBadges;
+    _commentDisplayMode = cfg.commentDisplayMode;
+    _commentAvatarFrame = cfg.commentAvatarFrame;
     _defaultBg = cfg.defaultBubbleBg;
     _defaultText = cfg.defaultTextColor;
     _commentsTheme = _normalizeThemeId(cfg.commentsTheme);
@@ -417,6 +423,9 @@ class _OverlayScreenState extends State<OverlayScreen>
         a.pickupCustomCss == b.pickupCustomCss &&
         a.queueCustomCss == b.queueCustomCss &&
         a.mediaCustomCss == b.mediaCustomCss &&
+        a.commentDisplayMode == b.commentDisplayMode &&
+        a.commentAvatarFrame == b.commentAvatarFrame &&
+        a.showPlatformBadges == b.showPlatformBadges &&
         _visualStylesEquals(a.visualStyles, b.visualStyles);
   }
 
@@ -434,6 +443,9 @@ class _OverlayScreenState extends State<OverlayScreen>
       _maxItems = latestCfg.commentMaxItems;
       _showIcons = latestCfg.showIcons;
       _showTimestamps = latestCfg.showTimestamps;
+      _showPlatformBadges = latestCfg.showPlatformBadges;
+      _commentDisplayMode = latestCfg.commentDisplayMode;
+      _commentAvatarFrame = latestCfg.commentAvatarFrame;
       _defaultBg = latestCfg.defaultBubbleBg;
       _defaultText = latestCfg.defaultTextColor;
       _mediaBgColor = latestCfg.mediaBgColor;
@@ -533,6 +545,9 @@ class _OverlayScreenState extends State<OverlayScreen>
       queueCustomCss: _queueCssCtrl.text,
       mediaCustomCss: _mediaCssCtrl.text,
       visualStyles: Map<String, OverlayVisualStyle>.from(_visualStyles),
+      commentDisplayMode: _commentDisplayMode,
+      commentAvatarFrame: _commentAvatarFrame,
+      showPlatformBadges: _showPlatformBadges,
     );
   }
 
@@ -1834,6 +1849,75 @@ class _OverlayScreenState extends State<OverlayScreen>
                           title: const Text('時刻を表示する'),
                         ),
                       ),
+                    ],
+                  ),
+                  SwitchListTile(
+                    dense: true,
+                    contentPadding: EdgeInsets.zero,
+                    value: _showPlatformBadges,
+                    onChanged: (v) =>
+                        _applyEdit(() => _showPlatformBadges = v),
+                    title: const Text('プラットフォームバッジを表示する（YT / TW / ニコ生 / キャス）'),
+                  ),
+                  const Divider(height: 22),
+                  Text(
+                    'フローモーション（コメント表示モード）',
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: p.textPrimary,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final opt in const [
+                        ('list', 'リスト（縦積み）', Icons.view_agenda_outlined),
+                        ('flow', '弾幕フロー（横流し）', Icons.double_arrow),
+                        ('drop', 'ドロップ落下', Icons.south),
+                        ('rise', 'ライズ打ち上げ', Icons.north),
+                      ])
+                        ChoiceChip(
+                          avatar: Icon(opt.$3, size: 15),
+                          label: Text(opt.$2),
+                          selected: _commentDisplayMode == opt.$1,
+                          onSelected: (_) =>
+                              _applyEdit(() => _commentDisplayMode = opt.$1),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+                  Text(
+                    'アイコンフレーム（アバター装飾）',
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: p.textPrimary,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final opt in const [
+                        ('inherit', 'テーマ標準'),
+                        ('circle', '丸型'),
+                        ('rounded', '角丸スクエア'),
+                        ('star', 'スター'),
+                        ('hexagon', '六角形'),
+                        ('snowflake', '雪の結晶'),
+                        ('diamond', 'ダイヤ'),
+                        ('ring', 'グロウリング'),
+                      ])
+                        ChoiceChip(
+                          label: Text(opt.$2),
+                          selected: _commentAvatarFrame == opt.$1,
+                          onSelected: (_) =>
+                              _applyEdit(() => _commentAvatarFrame = opt.$1),
+                        ),
                     ],
                   ),
                   const Divider(height: 22),

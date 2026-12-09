@@ -31,6 +31,50 @@ Future<ConnectionStateDto> connectYoutube({
   mode: mode,
 );
 
+Future<ConnectionStateDto> connectTwitch({required String channelOrUrl}) =>
+    RustLib.instance.api.crateApiConnectTwitch(channelOrUrl: channelOrUrl);
+
+Future<ConnectionStateDto> connectNiconico({required String urlOrLiveId}) =>
+    RustLib.instance.api.crateApiConnectNiconico(urlOrLiveId: urlOrLiveId);
+
+Future<ConnectionStateDto> connectTwitcasting({
+  required String urlOrUserId,
+  required ConnectionMode mode,
+}) => RustLib.instance.api.crateApiConnectTwitcasting(
+  urlOrUserId: urlOrUserId,
+  mode: mode,
+);
+
+Future<TwitCastingAuthStatus> getTwitcastingAuthStatus() =>
+    RustLib.instance.api.crateApiGetTwitcastingAuthStatus();
+
+Future<TwitCastingAuthStatus> saveTwitcastingAccessToken({
+  String? accessToken,
+}) => RustLib.instance.api.crateApiSaveTwitcastingAccessToken(
+  accessToken: accessToken,
+);
+
+/// 自分のチャンネル設定を取得する
+Future<OwnChannelConfig> getOwnChannelConfig() =>
+    RustLib.instance.api.crateApiGetOwnChannelConfig();
+
+/// 自分のチャンネル設定を保存する（空欄のサイトは未登録。YouTube はチャンネル ID を自動解決）
+Future<OwnChannelConfig> saveOwnChannelConfig({
+  required String youtube,
+  required String twitch,
+  required String niconico,
+  required String twitcasting,
+}) => RustLib.instance.api.crateApiSaveOwnChannelConfig(
+  youtube: youtube,
+  twitch: twitch,
+  niconico: niconico,
+  twitcasting: twitcasting,
+);
+
+/// 初回起動時の「自分のチャンネル」案内をスキップする
+Future<OwnChannelConfig> skipOwnChannelSetup() =>
+    RustLib.instance.api.crateApiSkipOwnChannelSetup();
+
 Future<ConnectionStateDto> connectDemo({
   required String sessionName,
   required bool autoGenerate,
@@ -41,6 +85,23 @@ Future<ConnectionStateDto> connectDemo({
 
 Future<void> disconnectStream() =>
     RustLib.instance.api.crateApiDisconnectStream();
+
+Future<List<ActiveStreamConnection>> listActiveConnections() =>
+    RustLib.instance.api.crateApiListActiveConnections();
+
+Future<List<ActiveStreamConnection>> addStreamConnection({
+  required String urlOrId,
+  required ConnectionMode mode,
+}) => RustLib.instance.api.crateApiAddStreamConnection(
+  urlOrId: urlOrId,
+  mode: mode,
+);
+
+Future<List<ActiveStreamConnection>> disconnectStreamById({
+  required String connectionId,
+}) => RustLib.instance.api.crateApiDisconnectStreamById(
+  connectionId: connectionId,
+);
 
 Future<ConnectionStateDto> getConnectionState() =>
     RustLib.instance.api.crateApiGetConnectionState();
@@ -632,3 +693,129 @@ Future<String?> exportOverlayStyleJsonWithDialog({
 /// OS ファイル選択ダイアログからオーバーレイスタイル JSON を読み込む（最大 2MB）
 Future<String?> importOverlayStyleJsonWithDialog() =>
     RustLib.instance.api.crateApiImportOverlayStyleJsonWithDialog();
+
+Future<List<String>> getReadCommentIds() =>
+    RustLib.instance.api.crateApiGetReadCommentIds();
+
+Future<List<String>> toggleCommentRead({required String commentId}) =>
+    RustLib.instance.api.crateApiToggleCommentRead(commentId: commentId);
+
+Future<List<String>> markCommentsRead({required List<String> commentIds}) =>
+    RustLib.instance.api.crateApiMarkCommentsRead(commentIds: commentIds);
+
+Future<List<String>> clearReadComments() =>
+    RustLib.instance.api.crateApiClearReadComments();
+
+Future<OnAirTickerConfig> getOnAirTicker() =>
+    RustLib.instance.api.crateApiGetOnAirTicker();
+
+Future<OnAirTickerConfig> saveOnAirTicker({
+  required OnAirTickerConfig config,
+}) => RustLib.instance.api.crateApiSaveOnAirTicker(config: config);
+
+Future<OnAirTickerConfig> resetOnAirTickerElapsed() =>
+    RustLib.instance.api.crateApiResetOnAirTickerElapsed();
+
+Future<StageTimerState> getStageTimer() =>
+    RustLib.instance.api.crateApiGetStageTimer();
+
+Future<StageTimerState> saveStageTimer({required StageTimerState state}) =>
+    RustLib.instance.api.crateApiSaveStageTimer(state: state);
+
+Future<StageTimerState> stageTimerStart() =>
+    RustLib.instance.api.crateApiStageTimerStart();
+
+Future<StageTimerState> stageTimerPause() =>
+    RustLib.instance.api.crateApiStageTimerPause();
+
+Future<StageTimerState> stageTimerReset() =>
+    RustLib.instance.api.crateApiStageTimerReset();
+
+Future<StageTimerState> stageTimerAdjustSeconds({
+  required PlatformInt64 deltaSec,
+}) => RustLib.instance.api.crateApiStageTimerAdjustSeconds(deltaSec: deltaSec);
+
+Future<StageTimerState> stageTimerNextPomodoro() =>
+    RustLib.instance.api.crateApiStageTimerNextPomodoro();
+
+Future<StageTimerState> stageTimerAdjustGoal({required PlatformInt64 delta}) =>
+    RustLib.instance.api.crateApiStageTimerAdjustGoal(delta: delta);
+
+Future<List<SoundPadItem>> listSoundPads() =>
+    RustLib.instance.api.crateApiListSoundPads();
+
+Future<List<SoundPadItem>> upsertSoundPad({required SoundPadItem item}) =>
+    RustLib.instance.api.crateApiUpsertSoundPad(item: item);
+
+Future<List<SoundPadItem>> deleteSoundPad({required String id}) =>
+    RustLib.instance.api.crateApiDeleteSoundPad(id: id);
+
+Future<void> triggerSoundPad({required String id}) =>
+    RustLib.instance.api.crateApiTriggerSoundPad(id: id);
+
+Future<CreditsRollState> getCreditsRoll() =>
+    RustLib.instance.api.crateApiGetCreditsRoll();
+
+Future<CreditsRollState> saveCreditsRoll({required CreditsRollState state}) =>
+    RustLib.instance.api.crateApiSaveCreditsRoll(state: state);
+
+Future<CreditsRollState> buildCreditsFromSession() =>
+    RustLib.instance.api.crateApiBuildCreditsFromSession();
+
+Future<CreditsRollState> playCreditsRoll() =>
+    RustLib.instance.api.crateApiPlayCreditsRoll();
+
+Future<CreditsRollState> stopCreditsRoll() =>
+    RustLib.instance.api.crateApiStopCreditsRoll();
+
+Future<SetlistState> getSetlist() => RustLib.instance.api.crateApiGetSetlist();
+
+Future<SetlistState> saveSetlist({required SetlistState state}) =>
+    RustLib.instance.api.crateApiSaveSetlist(state: state);
+
+Future<SetlistState> setlistSetCurrentSong({
+  required String title,
+  required String artist,
+  required String requester,
+}) => RustLib.instance.api.crateApiSetlistSetCurrentSong(
+  title: title,
+  artist: artist,
+  requester: requester,
+);
+
+Future<SetlistState> setlistAddRequest({
+  required String title,
+  required String artist,
+  required String requester,
+}) => RustLib.instance.api.crateApiSetlistAddRequest(
+  title: title,
+  artist: artist,
+  requester: requester,
+);
+
+Future<SetlistState> setlistPromoteRequest({required String songId}) =>
+    RustLib.instance.api.crateApiSetlistPromoteRequest(songId: songId);
+
+Future<SetlistState> setlistFinishCurrent() =>
+    RustLib.instance.api.crateApiSetlistFinishCurrent();
+
+Future<SetlistState> setlistRemoveRequest({required String songId}) =>
+    RustLib.instance.api.crateApiSetlistRemoveRequest(songId: songId);
+
+Future<SetlistState> setlistRemoveSung({required String songId}) =>
+    RustLib.instance.api.crateApiSetlistRemoveSung(songId: songId);
+
+Future<SetlistState> setlistClearAll() =>
+    RustLib.instance.api.crateApiSetlistClearAll();
+
+Future<StageArcadeState> getStageArcade() =>
+    RustLib.instance.api.crateApiGetStageArcade();
+
+Future<StageArcadeState> saveStageArcade({required StageArcadeState state}) =>
+    RustLib.instance.api.crateApiSaveStageArcade(state: state);
+
+Future<StageArcadeState> spinTopicRoulette() =>
+    RustLib.instance.api.crateApiSpinTopicRoulette();
+
+Future<StageArcadeState> clearStageArcadeDisplay() =>
+    RustLib.instance.api.crateApiClearStageArcadeDisplay();

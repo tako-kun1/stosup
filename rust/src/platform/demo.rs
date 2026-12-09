@@ -197,6 +197,7 @@ pub fn connect_demo(
                 let (final_msg_with_code, message_runs) = build_demo_runs(&final_msg, idx);
 
                 let raw = RawIncomingComment {
+                    from_other_channel: false,
                     id: uuid::Uuid::new_v4().to_string(),
                     platform: PlatformKind::Demo,
                     user_id: user.id.to_string(),
@@ -229,5 +230,7 @@ pub fn connect_demo(
         live_chat_id: Some("demo-live-chat".to_string()),
         can_post_chat: true,
         cancel_tx,
+        owner_channel_ids: Vec::new(),
+        is_other_channel: false,
     }
 }

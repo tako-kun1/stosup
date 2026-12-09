@@ -81,6 +81,7 @@ class _SuperchatScreenState extends State<SuperchatScreen> {
       eventKind: it.kind,
       amountDisplay: it.amountDisplay,
       eventAccentColor: it.tierColor,
+      fromOtherChannel: false,
     );
   }
 

@@ -5,6 +5,7 @@ pub mod media_reaction;
 pub mod ng_word;
 pub mod poll;
 pub mod queue;
+pub mod stage_tools;
 
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock};

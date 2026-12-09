@@ -7,6 +7,68 @@ import 'frb_generated.dart';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
+/// マルチストリーム同時接続中の 1 配信スロット情報
+class ActiveStreamConnection {
+  final String connectionId;
+  final ConnectionStatus status;
+  final PlatformKind platform;
+  final ConnectionMode mode;
+  final String streamTitle;
+  final String streamId;
+  final bool canPostChat;
+  final int reconnectAttempt;
+  final String? errorMessage;
+  final PlatformInt64 connectedAtMs;
+
+  /// 自分のチャンネル以外の配信（コメント取得のみ）
+  final bool isOtherChannel;
+
+  const ActiveStreamConnection({
+    required this.connectionId,
+    required this.status,
+    required this.platform,
+    required this.mode,
+    required this.streamTitle,
+    required this.streamId,
+    required this.canPostChat,
+    required this.reconnectAttempt,
+    this.errorMessage,
+    required this.connectedAtMs,
+    required this.isOtherChannel,
+  });
+
+  @override
+  int get hashCode =>
+      connectionId.hashCode ^
+      status.hashCode ^
+      platform.hashCode ^
+      mode.hashCode ^
+      streamTitle.hashCode ^
+      streamId.hashCode ^
+      canPostChat.hashCode ^
+      reconnectAttempt.hashCode ^
+      errorMessage.hashCode ^
+      connectedAtMs.hashCode ^
+      isOtherChannel.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is ActiveStreamConnection &&
+          runtimeType == other.runtimeType &&
+          connectionId == other.connectionId &&
+          status == other.status &&
+          platform == other.platform &&
+          mode == other.mode &&
+          streamTitle == other.streamTitle &&
+          streamId == other.streamId &&
+          canPostChat == other.canPostChat &&
+          reconnectAttempt == other.reconnectAttempt &&
+          errorMessage == other.errorMessage &&
+          connectedAtMs == other.connectedAtMs &&
+          isOtherChannel == other.isOtherChannel;
+}
+
 /// Rust から Flutter UI・Web リモコンへ送信するリアルタイムイベント
 class AppEvent {
   final AppEventKind kind;
@@ -32,6 +94,14 @@ class AppEvent {
   final ObsWsStatus? obsWsStatus;
   final List<StreamProfileSummary>? profiles;
   final List<InstalledMod>? mods;
+  final OnAirTickerConfig? onAirTicker;
+  final StageTimerState? stageTimer;
+  final List<SoundPadItem>? soundPads;
+  final CreditsRollState? creditsRoll;
+  final SetlistState? setlist;
+  final StageArcadeState? stageArcade;
+  final List<String>? readCommentIds;
+  final List<ActiveStreamConnection>? activeConnections;
   final String? noticeLevel;
   final String? noticeMessage;
 
@@ -59,6 +129,14 @@ class AppEvent {
     this.obsWsStatus,
     this.profiles,
     this.mods,
+    this.onAirTicker,
+    this.stageTimer,
+    this.soundPads,
+    this.creditsRoll,
+    this.setlist,
+    this.stageArcade,
+    this.readCommentIds,
+    this.activeConnections,
     this.noticeLevel,
     this.noticeMessage,
   });
@@ -88,6 +166,14 @@ class AppEvent {
       obsWsStatus.hashCode ^
       profiles.hashCode ^
       mods.hashCode ^
+      onAirTicker.hashCode ^
+      stageTimer.hashCode ^
+      soundPads.hashCode ^
+      creditsRoll.hashCode ^
+      setlist.hashCode ^
+      stageArcade.hashCode ^
+      readCommentIds.hashCode ^
+      activeConnections.hashCode ^
       noticeLevel.hashCode ^
       noticeMessage.hashCode;
 
@@ -119,6 +205,14 @@ class AppEvent {
           obsWsStatus == other.obsWsStatus &&
           profiles == other.profiles &&
           mods == other.mods &&
+          onAirTicker == other.onAirTicker &&
+          stageTimer == other.stageTimer &&
+          soundPads == other.soundPads &&
+          creditsRoll == other.creditsRoll &&
+          setlist == other.setlist &&
+          stageArcade == other.stageArcade &&
+          readCommentIds == other.readCommentIds &&
+          activeConnections == other.activeConnections &&
           noticeLevel == other.noticeLevel &&
           noticeMessage == other.noticeMessage;
 }
@@ -149,6 +243,14 @@ enum AppEventKind {
   profilesUpdated,
   connectionHistoryUpdated,
   modsUpdated,
+  onAirTickerUpdated,
+  stageTimerUpdated,
+  soundPadsUpdated,
+  creditsRollUpdated,
+  setlistUpdated,
+  stageArcadeUpdated,
+  readCommentsUpdated,
+  activeConnectionsUpdated,
   systemNotice,
 }
 
@@ -266,6 +368,9 @@ class CommentItem {
   /// スパチャ・メンバーシップのティア強調色
   final String? eventAccentColor;
 
+  /// 自分のチャンネル以外の配信から取得したコメント（表示のみ・各機能へは反映しない）
+  final bool fromOtherChannel;
+
   const CommentItem({
     required this.id,
     required this.sessionId,
@@ -291,6 +396,7 @@ class CommentItem {
     this.eventKind,
     this.amountDisplay,
     this.eventAccentColor,
+    required this.fromOtherChannel,
   });
 
   @override
@@ -318,7 +424,8 @@ class CommentItem {
       bubbleBorderColor.hashCode ^
       eventKind.hashCode ^
       amountDisplay.hashCode ^
-      eventAccentColor.hashCode;
+      eventAccentColor.hashCode ^
+      fromOtherChannel.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -348,7 +455,8 @@ class CommentItem {
           bubbleBorderColor == other.bubbleBorderColor &&
           eventKind == other.eventKind &&
           amountDisplay == other.amountDisplay &&
-          eventAccentColor == other.eventAccentColor;
+          eventAccentColor == other.eventAccentColor &&
+          fromOtherChannel == other.fromOtherChannel;
 }
 
 /// コメント抽選の設定
@@ -547,6 +655,18 @@ enum ConnectionMode {
   /// YouTube Data API v3 公式ポーリング（OAuth認証が必要）
   youTubeDataApi,
 
+  /// Twitch ライブチャット（IRC over WSS・ログイン不要で読み取り可能）
+  twitchIrc,
+
+  /// ニコニコ生放送（NDGR 新コメントサーバー・ログイン不要で読み取り可能）
+  niconicoLive,
+
+  /// ツイキャス（ログイン不要・PubSub リアルタイム受信）
+  twitCastingPublic,
+
+  /// ツイキャス公式 API v2（アクセストークン認証・コメント投稿対応）
+  twitCastingApi,
+
   /// ローカル検証用デモ配信モード
   demo,
 }
@@ -608,6 +728,93 @@ enum ConnectionStatus {
   connected,
   reconnecting,
   error,
+}
+
+/// クレジットロール（エンドロール自動生成）の状態（/overlay/credits）
+class CreditsRollState {
+  final String title;
+  final String subtitle;
+  final String hostName;
+  final String endingMessage;
+
+  /// スクロール完了までの秒数 (10..=180)
+  final int scrollDurationSec;
+  final bool isPlaying;
+
+  /// 再生開始ごとに増えるシーケンス番号（先頭からのリスタート検知用）
+  final BigInt playbackSeq;
+  final bool includeSuperchat;
+  final bool includeMembers;
+  final bool includeFirstTime;
+  final bool includeCommenters;
+  final List<CreditsSection> sections;
+
+  const CreditsRollState({
+    required this.title,
+    required this.subtitle,
+    required this.hostName,
+    required this.endingMessage,
+    required this.scrollDurationSec,
+    required this.isPlaying,
+    required this.playbackSeq,
+    required this.includeSuperchat,
+    required this.includeMembers,
+    required this.includeFirstTime,
+    required this.includeCommenters,
+    required this.sections,
+  });
+
+  @override
+  int get hashCode =>
+      title.hashCode ^
+      subtitle.hashCode ^
+      hostName.hashCode ^
+      endingMessage.hashCode ^
+      scrollDurationSec.hashCode ^
+      isPlaying.hashCode ^
+      playbackSeq.hashCode ^
+      includeSuperchat.hashCode ^
+      includeMembers.hashCode ^
+      includeFirstTime.hashCode ^
+      includeCommenters.hashCode ^
+      sections.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CreditsRollState &&
+          runtimeType == other.runtimeType &&
+          title == other.title &&
+          subtitle == other.subtitle &&
+          hostName == other.hostName &&
+          endingMessage == other.endingMessage &&
+          scrollDurationSec == other.scrollDurationSec &&
+          isPlaying == other.isPlaying &&
+          playbackSeq == other.playbackSeq &&
+          includeSuperchat == other.includeSuperchat &&
+          includeMembers == other.includeMembers &&
+          includeFirstTime == other.includeFirstTime &&
+          includeCommenters == other.includeCommenters &&
+          sections == other.sections;
+}
+
+/// クレジットロールの 1 セクション
+class CreditsSection {
+  final String heading;
+  final List<String> entries;
+
+  const CreditsSection({required this.heading, required this.entries});
+
+  @override
+  int get hashCode => heading.hashCode ^ entries.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is CreditsSection &&
+          runtimeType == other.runtimeType &&
+          heading == other.heading &&
+          entries == other.entries;
 }
 
 /// 各機能の有効 / 無効（ON / OFF）切り替え設定
@@ -1723,6 +1930,56 @@ class MessageRun {
 /// コメント本文を構成するテキスト / 絵文字・スタンプ要素
 enum MessageRunKind { text, emoji }
 
+/// チャットミニゲーム（おみくじ・ダイス・じゃんけん）の実行結果
+class MiniGameResult {
+  final String id;
+
+  /// "omikuji" | "dice" | "janken"
+  final String gameKind;
+  final String userName;
+  final String userIconUrl;
+  final String headline;
+  final String detail;
+  final String accentColor;
+  final PlatformInt64 createdAtMs;
+
+  const MiniGameResult({
+    required this.id,
+    required this.gameKind,
+    required this.userName,
+    required this.userIconUrl,
+    required this.headline,
+    required this.detail,
+    required this.accentColor,
+    required this.createdAtMs,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      gameKind.hashCode ^
+      userName.hashCode ^
+      userIconUrl.hashCode ^
+      headline.hashCode ^
+      detail.hashCode ^
+      accentColor.hashCode ^
+      createdAtMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MiniGameResult &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          gameKind == other.gameKind &&
+          userName == other.userName &&
+          userIconUrl == other.userIconUrl &&
+          headline == other.headline &&
+          detail == other.detail &&
+          accentColor == other.accentColor &&
+          createdAtMs == other.createdAtMs;
+}
+
 /// MOD が提供する独立カスタムオーバーレイ定義
 class ModCustomOverlayDef {
   final String modId;
@@ -2418,6 +2675,81 @@ class OnAirReportDto {
           topUsers == other.topUsers;
 }
 
+/// オンエアティッカー＆ステータス札の設定（/overlay/ticker）
+class OnAirTickerConfig {
+  /// ステータス札メイン表示（例: "ON AIR", "BREAK", "STANDBY"）
+  final String statusLabel;
+
+  /// ステータス札サブ表示（例: "配信中", "休憩中", "準備中"）
+  final String statusSublabel;
+
+  /// ステータス札のアクセント色 (HEX)
+  final String statusColor;
+
+  /// 現在時刻を表示するか
+  final bool showClock;
+
+  /// 配信経過時間を表示するか
+  final bool showElapsed;
+
+  /// 経過時間計測の基準タイムスタンプ (UTC ms)
+  final PlatformInt64? elapsedStartedAtMs;
+
+  /// お知らせ帯（テロップ）を表示するか
+  final bool showTickerBar;
+
+  /// スクロール表示するお知らせメッセージ一覧
+  final List<String> tickerItems;
+
+  /// お知らせ帯の1周スクロール秒数 (10..=120)
+  final int tickerSpeedSec;
+
+  /// 全体のアクセント色
+  final String accentColor;
+
+  const OnAirTickerConfig({
+    required this.statusLabel,
+    required this.statusSublabel,
+    required this.statusColor,
+    required this.showClock,
+    required this.showElapsed,
+    this.elapsedStartedAtMs,
+    required this.showTickerBar,
+    required this.tickerItems,
+    required this.tickerSpeedSec,
+    required this.accentColor,
+  });
+
+  @override
+  int get hashCode =>
+      statusLabel.hashCode ^
+      statusSublabel.hashCode ^
+      statusColor.hashCode ^
+      showClock.hashCode ^
+      showElapsed.hashCode ^
+      elapsedStartedAtMs.hashCode ^
+      showTickerBar.hashCode ^
+      tickerItems.hashCode ^
+      tickerSpeedSec.hashCode ^
+      accentColor.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is OnAirTickerConfig &&
+          runtimeType == other.runtimeType &&
+          statusLabel == other.statusLabel &&
+          statusSublabel == other.statusSublabel &&
+          statusColor == other.statusColor &&
+          showClock == other.showClock &&
+          showElapsed == other.showElapsed &&
+          elapsedStartedAtMs == other.elapsedStartedAtMs &&
+          showTickerBar == other.showTickerBar &&
+          tickerItems == other.tickerItems &&
+          tickerSpeedSec == other.tickerSpeedSec &&
+          accentColor == other.accentColor;
+}
+
 /// オーバーレイサーバーのリアルタイム接続統計（OBS 本番 / プレビュー別）
 class OverlayClientStats {
   final bool serverRunning;
@@ -2555,6 +2887,15 @@ class OverlayConfig {
   /// 各オーバーレイ別の GUI ビジュアルスタイル設定（キー: "comments", "superchat", "pickup", "poll", "queue", "media", "lottery", "counter", "first_time"）
   final Map<String, OverlayVisualStyle> visualStyles;
 
+  /// コメント表示モーション（"list" | "flow" | "drop" | "rise"）
+  final String commentDisplayMode;
+
+  /// アバターアイコン装飾フレーム（"inherit" | "circle" | "rounded" | "star" | "hexagon" | "snowflake" | "diamond" | "ring"）
+  final String commentAvatarFrame;
+
+  /// OBS コメントオーバーレイにプラットフォームバッジ（YT / TW / ニコ生 / キャス）を表示するか
+  final bool showPlatformBadges;
+
   const OverlayConfig({
     required this.port,
     required this.commentFontSize,
@@ -2600,6 +2941,9 @@ class OverlayConfig {
     required this.queueCustomCss,
     required this.mediaCustomCss,
     required this.visualStyles,
+    required this.commentDisplayMode,
+    required this.commentAvatarFrame,
+    required this.showPlatformBadges,
   });
 
   @override
@@ -2647,7 +2991,10 @@ class OverlayConfig {
       pickupCustomCss.hashCode ^
       queueCustomCss.hashCode ^
       mediaCustomCss.hashCode ^
-      visualStyles.hashCode;
+      visualStyles.hashCode ^
+      commentDisplayMode.hashCode ^
+      commentAvatarFrame.hashCode ^
+      showPlatformBadges.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -2697,7 +3044,10 @@ class OverlayConfig {
           pickupCustomCss == other.pickupCustomCss &&
           queueCustomCss == other.queueCustomCss &&
           mediaCustomCss == other.mediaCustomCss &&
-          visualStyles == other.visualStyles;
+          visualStyles == other.visualStyles &&
+          commentDisplayMode == other.commentDisplayMode &&
+          commentAvatarFrame == other.commentAvatarFrame &&
+          showPlatformBadges == other.showPlatformBadges;
 }
 
 /// ソフト単体で高度なデザイン・テキスト装飾を行うための構造化スタイル
@@ -2903,6 +3253,58 @@ class OverlayVisualStyle {
           entranceAnimation == other.entranceAnimation;
 }
 
+/// 自分のチャンネル設定（各配信サイトごとに任意）。
+/// 登録したサイトでは、登録チャンネル以外の配信のコメントを「取得のみ」として扱う。
+class OwnChannelConfig {
+  /// YouTube: 入力されたチャンネル URL / @ハンドル / チャンネル ID（表示用）
+  final String youtubeInput;
+
+  /// YouTube: 解決済みのチャンネル ID（UC から始まる 24 文字）
+  final String youtubeChannelId;
+
+  /// Twitch: チャンネルのログイン名（小文字）
+  final String twitchLogin;
+
+  /// ニコニコ生放送: ユーザー ID（数字）またはチャンネル ID（ch…）/ コミュニティ ID（co…）
+  final String niconicoId;
+
+  /// ツイキャス: ユーザー ID（例: c:username）
+  final String twitcastingUserId;
+
+  /// 初回起動時の設定案内を表示済みか
+  final bool setupPrompted;
+
+  const OwnChannelConfig({
+    required this.youtubeInput,
+    required this.youtubeChannelId,
+    required this.twitchLogin,
+    required this.niconicoId,
+    required this.twitcastingUserId,
+    required this.setupPrompted,
+  });
+
+  @override
+  int get hashCode =>
+      youtubeInput.hashCode ^
+      youtubeChannelId.hashCode ^
+      twitchLogin.hashCode ^
+      niconicoId.hashCode ^
+      twitcastingUserId.hashCode ^
+      setupPrompted.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is OwnChannelConfig &&
+          runtimeType == other.runtimeType &&
+          youtubeInput == other.youtubeInput &&
+          youtubeChannelId == other.youtubeChannelId &&
+          twitchLogin == other.twitchLogin &&
+          niconicoId == other.niconicoId &&
+          twitcastingUserId == other.twitcastingUserId &&
+          setupPrompted == other.setupPrompted;
+}
+
 /// コメントピックアップ（ピン留め表示）の現在状態
 class PickedCommentState {
   final CommentItem? comment;
@@ -2923,7 +3325,7 @@ class PickedCommentState {
 }
 
 /// 対応配信プラットフォーム（将来の拡張を前提とした列挙型）
-enum PlatformKind { youTube, demo }
+enum PlatformKind { youTube, twitch, niconico, twitCasting, demo }
 
 /// リアルタイム投票の設定
 class PollConfig {
@@ -3490,6 +3892,42 @@ class ResolvedYouTubeLive {
           sourceInput == other.sourceInput;
 }
 
+/// トピックルーレットの直近抽選結果
+class RouletteSpinResult {
+  final BigInt spinId;
+  final String winner;
+  final int winnerIndex;
+  final List<String> itemsSnapshot;
+  final PlatformInt64 spunAtMs;
+
+  const RouletteSpinResult({
+    required this.spinId,
+    required this.winner,
+    required this.winnerIndex,
+    required this.itemsSnapshot,
+    required this.spunAtMs,
+  });
+
+  @override
+  int get hashCode =>
+      spinId.hashCode ^
+      winner.hashCode ^
+      winnerIndex.hashCode ^
+      itemsSnapshot.hashCode ^
+      spunAtMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is RouletteSpinResult &&
+          runtimeType == other.runtimeType &&
+          spinId == other.spinId &&
+          winner == other.winner &&
+          winnerIndex == other.winnerIndex &&
+          itemsSnapshot == other.itemsSnapshot &&
+          spunAtMs == other.spunAtMs;
+}
+
 /// 自動検出用のお気に入り登録チャンネル
 class SavedChannelItem {
   final String id;
@@ -3526,6 +3964,299 @@ class SavedChannelItem {
           channelInput == other.channelInput &&
           lastVideoId == other.lastVideoId &&
           lastCheckedMs == other.lastCheckedMs;
+}
+
+/// 歌枠セットリストの 1 曲情報
+class SetlistSong {
+  final String id;
+  final String title;
+  final String artist;
+  final String requester;
+  final PlatformInt64 addedAtMs;
+
+  const SetlistSong({
+    required this.id,
+    required this.title,
+    required this.artist,
+    required this.requester,
+    required this.addedAtMs,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      title.hashCode ^
+      artist.hashCode ^
+      requester.hashCode ^
+      addedAtMs.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SetlistSong &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          title == other.title &&
+          artist == other.artist &&
+          requester == other.requester &&
+          addedAtMs == other.addedAtMs;
+}
+
+/// 歌枠セットリストボードの状態（/overlay/setlist）
+class SetlistState {
+  final String boardTitle;
+  final SetlistSong? currentSong;
+  final List<SetlistSong> sungSongs;
+  final List<SetlistSong> requests;
+
+  /// コメント欄の `!req 曲名` / `!リクエスト 曲名` を自動取り込みするか
+  final bool acceptChatRequests;
+  final String requestPrefix;
+  final int maxRequests;
+  final bool showRequestsOnOverlay;
+  final String accentColor;
+
+  const SetlistState({
+    required this.boardTitle,
+    this.currentSong,
+    required this.sungSongs,
+    required this.requests,
+    required this.acceptChatRequests,
+    required this.requestPrefix,
+    required this.maxRequests,
+    required this.showRequestsOnOverlay,
+    required this.accentColor,
+  });
+
+  @override
+  int get hashCode =>
+      boardTitle.hashCode ^
+      currentSong.hashCode ^
+      sungSongs.hashCode ^
+      requests.hashCode ^
+      acceptChatRequests.hashCode ^
+      requestPrefix.hashCode ^
+      maxRequests.hashCode ^
+      showRequestsOnOverlay.hashCode ^
+      accentColor.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SetlistState &&
+          runtimeType == other.runtimeType &&
+          boardTitle == other.boardTitle &&
+          currentSong == other.currentSong &&
+          sungSongs == other.sungSongs &&
+          requests == other.requests &&
+          acceptChatRequests == other.acceptChatRequests &&
+          requestPrefix == other.requestPrefix &&
+          maxRequests == other.maxRequests &&
+          showRequestsOnOverlay == other.showRequestsOnOverlay &&
+          accentColor == other.accentColor;
+}
+
+/// ワンタップ SE パッドの 1 ボタン定義
+class SoundPadItem {
+  final String id;
+  final String name;
+
+  /// `media_dir` に保存された音声ファイル名
+  final String storedFileName;
+  final String originalFileName;
+  final int volume;
+  final String color;
+  final String category;
+
+  const SoundPadItem({
+    required this.id,
+    required this.name,
+    required this.storedFileName,
+    required this.originalFileName,
+    required this.volume,
+    required this.color,
+    required this.category,
+  });
+
+  @override
+  int get hashCode =>
+      id.hashCode ^
+      name.hashCode ^
+      storedFileName.hashCode ^
+      originalFileName.hashCode ^
+      volume.hashCode ^
+      color.hashCode ^
+      category.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is SoundPadItem &&
+          runtimeType == other.runtimeType &&
+          id == other.id &&
+          name == other.name &&
+          storedFileName == other.storedFileName &&
+          originalFileName == other.originalFileName &&
+          volume == other.volume &&
+          color == other.color &&
+          category == other.category;
+}
+
+/// トピックルーレット＆チャットミニゲームの状態（/overlay/arcade）
+class StageArcadeState {
+  final String rouletteTitle;
+  final List<String> rouletteItems;
+  final RouletteSpinResult? lastRoulette;
+  final bool minigameEnabled;
+  final bool allowOmikuji;
+  final bool allowDice;
+  final bool allowJanken;
+  final int cooldownSec;
+  final List<MiniGameResult> recentResults;
+
+  const StageArcadeState({
+    required this.rouletteTitle,
+    required this.rouletteItems,
+    this.lastRoulette,
+    required this.minigameEnabled,
+    required this.allowOmikuji,
+    required this.allowDice,
+    required this.allowJanken,
+    required this.cooldownSec,
+    required this.recentResults,
+  });
+
+  @override
+  int get hashCode =>
+      rouletteTitle.hashCode ^
+      rouletteItems.hashCode ^
+      lastRoulette.hashCode ^
+      minigameEnabled.hashCode ^
+      allowOmikuji.hashCode ^
+      allowDice.hashCode ^
+      allowJanken.hashCode ^
+      cooldownSec.hashCode ^
+      recentResults.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is StageArcadeState &&
+          runtimeType == other.runtimeType &&
+          rouletteTitle == other.rouletteTitle &&
+          rouletteItems == other.rouletteItems &&
+          lastRoulette == other.lastRoulette &&
+          minigameEnabled == other.minigameEnabled &&
+          allowOmikuji == other.allowOmikuji &&
+          allowDice == other.allowDice &&
+          allowJanken == other.allowJanken &&
+          cooldownSec == other.cooldownSec &&
+          recentResults == other.recentResults;
+}
+
+/// ステージタイマーの動作モード
+enum StageTimerMode { countdown, stopwatch, pomodoro }
+
+/// ステージタイマー＆達成ゲージの現在状態（/overlay/timer）
+class StageTimerState {
+  final StageTimerMode mode;
+  final String label;
+  final bool isRunning;
+
+  /// 実行開始時の UTC ミリ秒（一時停止中は None）
+  final PlatformInt64? startedAtMs;
+
+  /// 一時停止までに積み上がった経過ミリ秒
+  final PlatformInt64 accumulatedMs;
+
+  /// カウントダウン目標秒数（既定: 30分）
+  final BigInt targetDurationSec;
+
+  /// ポモドーロ作業分数
+  final int pomodoroWorkMin;
+
+  /// ポモドーロ休憩分数
+  final int pomodoroBreakMin;
+
+  /// ポモドーロ現在休憩フェーズか
+  final bool pomodoroIsBreak;
+
+  /// ポモドーロ完了サイクル数
+  final int pomodoroCycle;
+
+  /// 達成ゲージ（目標プログレスバー）を表示するか
+  final bool goalEnabled;
+  final String goalLabel;
+  final PlatformInt64 goalCurrent;
+  final PlatformInt64 goalTarget;
+  final String goalUnit;
+
+  /// 達成ゲージの自動連動（"manual" | "comments" | "first_time"）
+  final String goalAutoLink;
+  final String accentColor;
+
+  const StageTimerState({
+    required this.mode,
+    required this.label,
+    required this.isRunning,
+    this.startedAtMs,
+    required this.accumulatedMs,
+    required this.targetDurationSec,
+    required this.pomodoroWorkMin,
+    required this.pomodoroBreakMin,
+    required this.pomodoroIsBreak,
+    required this.pomodoroCycle,
+    required this.goalEnabled,
+    required this.goalLabel,
+    required this.goalCurrent,
+    required this.goalTarget,
+    required this.goalUnit,
+    required this.goalAutoLink,
+    required this.accentColor,
+  });
+
+  @override
+  int get hashCode =>
+      mode.hashCode ^
+      label.hashCode ^
+      isRunning.hashCode ^
+      startedAtMs.hashCode ^
+      accumulatedMs.hashCode ^
+      targetDurationSec.hashCode ^
+      pomodoroWorkMin.hashCode ^
+      pomodoroBreakMin.hashCode ^
+      pomodoroIsBreak.hashCode ^
+      pomodoroCycle.hashCode ^
+      goalEnabled.hashCode ^
+      goalLabel.hashCode ^
+      goalCurrent.hashCode ^
+      goalTarget.hashCode ^
+      goalUnit.hashCode ^
+      goalAutoLink.hashCode ^
+      accentColor.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is StageTimerState &&
+          runtimeType == other.runtimeType &&
+          mode == other.mode &&
+          label == other.label &&
+          isRunning == other.isRunning &&
+          startedAtMs == other.startedAtMs &&
+          accumulatedMs == other.accumulatedMs &&
+          targetDurationSec == other.targetDurationSec &&
+          pomodoroWorkMin == other.pomodoroWorkMin &&
+          pomodoroBreakMin == other.pomodoroBreakMin &&
+          pomodoroIsBreak == other.pomodoroIsBreak &&
+          pomodoroCycle == other.pomodoroCycle &&
+          goalEnabled == other.goalEnabled &&
+          goalLabel == other.goalLabel &&
+          goalCurrent == other.goalCurrent &&
+          goalTarget == other.goalTarget &&
+          goalUnit == other.goalUnit &&
+          goalAutoLink == other.goalAutoLink &&
+          accentColor == other.accentColor;
 }
 
 /// プロファイル一覧表示用の軽量サマリー
@@ -3618,6 +4349,23 @@ class StreamSessionSummary {
           uniqueUsers == other.uniqueUsers &&
           firstTimeUsers == other.firstTimeUsers &&
           monetizationCount == other.monetizationCount;
+}
+
+/// ツイキャス公式 API v2 アクセストークン設定状態
+class TwitCastingAuthStatus {
+  final bool hasAccessToken;
+
+  const TwitCastingAuthStatus({required this.hasAccessToken});
+
+  @override
+  int get hashCode => hasAccessToken.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is TwitCastingAuthStatus &&
+          runtimeType == other.runtimeType &&
+          hasAccessToken == other.hasAccessToken;
 }
 
 /// アプリ全体の UI 使い勝手設定（ウィンドウ記憶・サイドバー折りたたみ・文字サイズ等）

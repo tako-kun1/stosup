@@ -278,6 +278,7 @@ mod tests {
         };
 
         let mk = |id: &str, uid: &str, msg: &str, ts: i64, banned: bool| CommentItem {
+            from_other_channel: false,
             id: id.to_string(),
             session_id: "s1".to_string(),
             platform: PlatformKind::YouTube,

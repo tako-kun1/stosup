@@ -84,6 +84,21 @@
   .badge-mod { background: #2c5f8a; color: #ffffff; }
   .badge-member { background: #1d6f42; color: #ffffff; }
   .badge-first { background: #b45309; color: #ffffff; }
+  .badge-platform-youtube { background: #dc2626; color: #ffffff; }
+  .badge-platform-twitch { background: #9146ff; color: #ffffff; }
+  .badge-platform-niconico { background: #2563eb; color: #ffffff; }
+  .badge-platform-twitcasting { background: #0284c7; color: #ffffff; }
+  .badge-platform-demo { background: #475569; color: #ffffff; }
+  .platform-favicon {
+    width: 14px;
+    height: 14px;
+    aspect-ratio: 1 / 1;
+    object-fit: contain;
+    border-radius: 3px;
+    flex-shrink: 0;
+    display: inline-block;
+    vertical-align: middle;
+  }
   .badge-monetization {
     background: var(--event-accent, #e5a93b);
     color: #111317;
@@ -240,6 +255,97 @@
   body.has-custom-font * {
     font-family: var(--font-family) !important;
   }
+
+  /* ==================== パック1: アイコンフレーム（アバター装飾） ==================== */
+  body[data-avatar-frame="circle"] .avatar {
+    border-radius: 50% !important;
+    clip-path: none !important;
+  }
+  body[data-avatar-frame="rounded"] .avatar {
+    border-radius: 10px !important;
+    clip-path: none !important;
+  }
+  body[data-avatar-frame="star"] .avatar {
+    border-radius: 0 !important;
+    border: none !important;
+    clip-path: polygon(50% 0%, 61% 35%, 98% 35%, 68% 57%, 79% 91%, 50% 70%, 21% 91%, 32% 57%, 2% 35%, 39% 35%) !important;
+  }
+  body[data-avatar-frame="hexagon"] .avatar {
+    border-radius: 0 !important;
+    border: none !important;
+    clip-path: polygon(25% 4%, 75% 4%, 98% 50%, 75% 96%, 25% 96%, 2% 50%) !important;
+  }
+  body[data-avatar-frame="snowflake"] .avatar {
+    border-radius: 0 !important;
+    border: none !important;
+    clip-path: polygon(50% 0%, 60% 24%, 85% 15%, 76% 40%, 100% 50%, 76% 60%, 85% 85%, 60% 76%, 50% 100%, 40% 76%, 15% 85%, 24% 60%, 0% 50%, 24% 40%, 15% 15%, 40% 24%) !important;
+  }
+  body[data-avatar-frame="diamond"] .avatar {
+    border-radius: 0 !important;
+    border: none !important;
+    clip-path: polygon(50% 0%, 100% 50%, 50% 100%, 0% 50%) !important;
+  }
+  body[data-avatar-frame="ring"] .avatar {
+    border-radius: 50% !important;
+    clip-path: none !important;
+    border: 2.5px solid var(--accent, #38bdf8) !important;
+    box-shadow: 0 0 0 2px rgba(15, 23, 42, 0.9), 0 0 10px var(--accent, #38bdf8) !important;
+  }
+
+  /* ==================== パック1: フローモーション（コメント表示モード） ==================== */
+  body[data-motion="flow"] #container {
+    position: relative;
+    display: block;
+    overflow: hidden;
+    padding: 0;
+  }
+  body[data-motion="flow"] .comment-row {
+    position: absolute;
+    left: 100%;
+    white-space: nowrap;
+    max-width: none;
+    animation: flowAcross var(--flow-sec, 10s) linear forwards !important;
+    will-change: transform;
+  }
+  body[data-motion="flow"] .bubble {
+    max-width: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    padding: 6px 14px;
+  }
+  body[data-motion="flow"] .header {
+    margin-bottom: 0;
+  }
+  @keyframes flowAcross {
+    0% { transform: translateX(0); }
+    100% { transform: translateX(calc(-100vw - 120%)); }
+  }
+
+  body[data-motion="drop"] #container {
+    justify-content: flex-start;
+    flex-direction: column-reverse;
+  }
+  body[data-motion="drop"] .comment-row {
+    animation: dropBounceIn 0.48s cubic-bezier(0.34, 1.45, 0.64, 1) !important;
+  }
+  @keyframes dropBounceIn {
+    0% { opacity: 0; transform: translateY(-48px) scale(0.95); }
+    70% { opacity: 1; transform: translateY(6px) scale(1.01); }
+    100% { opacity: 1; transform: translateY(0) scale(1); }
+  }
+
+  body[data-motion="rise"] #container {
+    justify-content: flex-end;
+  }
+  body[data-motion="rise"] .comment-row {
+    animation: riseLaunchIn 0.52s cubic-bezier(0.22, 1, 0.36, 1) !important;
+  }
+  @keyframes riseLaunchIn {
+    0% { opacity: 0; transform: translateY(72px) scale(0.92); }
+    65% { opacity: 1; transform: translateY(-6px) scale(1.02); }
+    100% { opacity: 1; transform: translateY(0) scale(1); }
+  }
 </style>
 <style id="stosup-custom-css"></style>
 </head>
@@ -264,13 +370,30 @@
     comments_bg_color: 'transparent',
     comments_font_family: '',
     comments_custom_css: '',
-    visual_styles: {}
+    visual_styles: {},
+    comment_display_mode: 'list',
+    comment_avatar_frame: 'inherit',
+    show_platform_badges: true
   };
   let comments = [];
+  let flowLaneIndex = 0;
+
+  function resolveDisplayMode() {
+    const raw = String(config.comment_display_mode || 'list').toLowerCase();
+    return (raw === 'flow' || raw === 'drop' || raw === 'rise') ? raw : 'list';
+  }
+
+  function resolveAvatarFrame() {
+    const raw = String(config.comment_avatar_frame || 'inherit').toLowerCase();
+    const valid = ['inherit', 'circle', 'rounded', 'star', 'hexagon', 'snowflake', 'diamond', 'ring'];
+    return valid.includes(raw) ? raw : 'inherit';
+  }
 
   function applyConfig() {
     const theme = StosupOverlay.normalizeTheme(urlTheme || config.comments_theme);
     document.body.dataset.theme = theme;
+    document.body.dataset.motion = resolveDisplayMode();
+    document.body.dataset.avatarFrame = resolveAvatarFrame();
     document.documentElement.style.setProperty('--page-bg', StosupOverlay.resolveBg(urlBg || config.comments_bg_color));
     StosupOverlay.applyFont(urlFont || config.comments_font_family);
     if (theme === 'broadcast') {
@@ -328,10 +451,60 @@
     const header = document.createElement('div');
     header.className = 'header';
 
+    const pKey = c.platform ? String(c.platform).toLowerCase() : '';
+    const pMap = {
+      youtube: [
+        'YT',
+        'badge-platform-youtube',
+        'https://www.google.com/s2/favicons?domain=youtube.com&sz=32',
+        "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' rx='3' fill='%23dc2626'/><polygon points='6,4 12,8 6,12' fill='white'/></svg>"
+      ],
+      twitch: [
+        'TW',
+        'badge-platform-twitch',
+        'https://www.google.com/s2/favicons?domain=twitch.tv&sz=32',
+        "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' rx='3' fill='%239146ff'/><text x='8' y='11.5' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='900' font-size='8'>T</text></svg>"
+      ],
+      niconico: [
+        'ニコ生',
+        'badge-platform-niconico',
+        'https://www.google.com/s2/favicons?domain=live.nicovideo.jp&sz=32',
+        "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' rx='3' fill='%232563eb'/><text x='8' y='11.5' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='900' font-size='8'>N</text></svg>"
+      ],
+      twitcasting: [
+        'キャス',
+        'badge-platform-twitcasting',
+        'https://www.google.com/s2/favicons?domain=twitcasting.tv&sz=32',
+        "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' rx='3' fill='%230284c7'/><text x='8' y='11.5' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='900' font-size='8'>C</text></svg>"
+      ],
+    };
+    const pMeta = (config.show_platform_badges !== false) ? pMap[pKey] : null;
+
+    if (pMeta) {
+      const fav = document.createElement('img');
+      fav.className = 'platform-favicon';
+      fav.width = 14;
+      fav.height = 14;
+      fav.alt = pMeta[0];
+      fav.src = pMeta[2];
+      fav.onerror = () => {
+        fav.onerror = null;
+        fav.src = pMeta[3];
+      };
+      header.appendChild(fav);
+    }
+
     const author = document.createElement('span');
     author.className = 'author';
     author.textContent = c.user_name;
     header.appendChild(author);
+
+    if (pMeta) {
+      const pb = document.createElement('span');
+      pb.className = 'badge ' + pMeta[1];
+      pb.textContent = pMeta[0];
+      header.appendChild(pb);
+    }
 
     if (c.amount_display) {
       const b = document.createElement('span');
@@ -380,13 +553,30 @@
     return row;
   }
 
+  function attachFlowMotion(node) {
+    if (resolveDisplayMode() !== 'flow') return;
+    const laneHeight = Math.max(54, (Number(config.comment_font_size) || 18) * 2.8);
+    const lanes = Math.max(3, Math.floor((window.innerHeight - 28) / laneHeight));
+    const lane = flowLaneIndex % lanes;
+    flowLaneIndex += 1;
+    node.style.top = `${14 + lane * laneHeight}px`;
+    const dur = 8.5 + (lane % 3) * 1.4;
+    node.style.setProperty('--flow-sec', `${dur}s`);
+    node.addEventListener('animationend', () => {
+      if (node.parentNode) node.parentNode.removeChild(node);
+    }, { once: true });
+  }
+
   function renderAll() {
     container.innerHTML = '';
+    const mode = resolveDisplayMode();
     const maxItems = config.comment_max_items || 30;
-    const slice = comments.slice(-maxItems);
+    const slice = mode === 'flow' ? comments.slice(-6) : comments.slice(-maxItems);
     const frag = document.createDocumentFragment();
     for (const c of slice) {
-      frag.appendChild(buildCommentNode(c));
+      const node = buildCommentNode(c);
+      attachFlowMotion(node);
+      frag.appendChild(node);
     }
     container.appendChild(frag);
   }
@@ -397,7 +587,9 @@
     if (comments.length > maxItems * 2) {
       comments = comments.slice(-maxItems);
     }
-    container.appendChild(buildCommentNode(c));
+    const node = buildCommentNode(c);
+    attachFlowMotion(node);
+    container.appendChild(node);
     while (container.children.length > maxItems) {
       container.removeChild(container.firstChild);
     }
@@ -419,13 +611,17 @@
       const prevShowIcons = config.show_icons;
       const prevShowTs = config.show_timestamps;
       const prevMaxItems = config.comment_max_items;
+      const prevMode = config.comment_display_mode;
+      const prevPlatBadges = config.show_platform_badges;
       config = Object.assign(config, data.config || {});
       applyConfig();
-      // DOM 構造が変わる設定（アイコン/時刻/最大件数）が変化した時だけ再構築し、CSS 調整時の全DOM破棄・ちらつきを防止
+      // DOM 構造が変わる設定（アイコン/時刻/最大件数/表示モーション/プラットフォームバッジ）が変化した時だけ再構築し、CSS 調整時の全DOM破棄・ちらつきを防止
       if (
         config.show_icons !== prevShowIcons ||
         config.show_timestamps !== prevShowTs ||
-        config.comment_max_items !== prevMaxItems
+        config.comment_max_items !== prevMaxItems ||
+        config.comment_display_mode !== prevMode ||
+        config.show_platform_badges !== prevPlatBadges
       ) {
         renderAll();
       }

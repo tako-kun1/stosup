@@ -43,6 +43,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   String dco_decode_String(dynamic raw);
 
   @protected
+  ActiveStreamConnection dco_decode_active_stream_connection(dynamic raw);
+
+  @protected
   AppEvent dco_decode_app_event(dynamic raw);
 
   @protected
@@ -76,6 +79,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ConnectionStateDto dco_decode_box_autoadd_connection_state_dto(dynamic raw);
+
+  @protected
+  CreditsRollState dco_decode_box_autoadd_credits_roll_state(dynamic raw);
 
   @protected
   double dco_decode_box_autoadd_f_64(dynamic raw);
@@ -126,6 +132,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ObsWsStatus dco_decode_box_autoadd_obs_ws_status(dynamic raw);
 
   @protected
+  OnAirTickerConfig dco_decode_box_autoadd_on_air_ticker_config(dynamic raw);
+
+  @protected
   OverlayConfig dco_decode_box_autoadd_overlay_config(dynamic raw);
 
   @protected
@@ -150,7 +159,25 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   RemoteAccessConfig dco_decode_box_autoadd_remote_access_config(dynamic raw);
 
   @protected
+  RouletteSpinResult dco_decode_box_autoadd_roulette_spin_result(dynamic raw);
+
+  @protected
   SavedChannelItem dco_decode_box_autoadd_saved_channel_item(dynamic raw);
+
+  @protected
+  SetlistSong dco_decode_box_autoadd_setlist_song(dynamic raw);
+
+  @protected
+  SetlistState dco_decode_box_autoadd_setlist_state(dynamic raw);
+
+  @protected
+  SoundPadItem dco_decode_box_autoadd_sound_pad_item(dynamic raw);
+
+  @protected
+  StageArcadeState dco_decode_box_autoadd_stage_arcade_state(dynamic raw);
+
+  @protected
+  StageTimerState dco_decode_box_autoadd_stage_timer_state(dynamic raw);
 
   @protected
   int dco_decode_box_autoadd_u_32(dynamic raw);
@@ -192,6 +219,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ConnectionStatus dco_decode_connection_status(dynamic raw);
 
   @protected
+  CreditsRollState dco_decode_credits_roll_state(dynamic raw);
+
+  @protected
+  CreditsSection dco_decode_credits_section(dynamic raw);
+
+  @protected
   double dco_decode_f_64(dynamic raw);
 
   @protected
@@ -231,6 +264,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<String> dco_decode_list_String(dynamic raw);
 
   @protected
+  List<ActiveStreamConnection> dco_decode_list_active_stream_connection(
+    dynamic raw,
+  );
+
+  @protected
   List<bool> dco_decode_list_bool(dynamic raw);
 
   @protected
@@ -243,6 +281,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<ConnectionHistoryItem> dco_decode_list_connection_history_item(
     dynamic raw,
   );
+
+  @protected
+  List<CreditsSection> dco_decode_list_credits_section(dynamic raw);
 
   @protected
   List<FirstTimeUser> dco_decode_list_first_time_user(dynamic raw);
@@ -267,6 +308,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<MessageRun> dco_decode_list_message_run(dynamic raw);
+
+  @protected
+  List<MiniGameResult> dco_decode_list_mini_game_result(dynamic raw);
 
   @protected
   List<ModCustomOverlayDef> dco_decode_list_mod_custom_overlay_def(dynamic raw);
@@ -331,6 +375,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<SavedChannelItem> dco_decode_list_saved_channel_item(dynamic raw);
 
   @protected
+  List<SetlistSong> dco_decode_list_setlist_song(dynamic raw);
+
+  @protected
+  List<SoundPadItem> dco_decode_list_sound_pad_item(dynamic raw);
+
+  @protected
   List<StreamProfileSummary> dco_decode_list_stream_profile_summary(
     dynamic raw,
   );
@@ -392,6 +442,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   MessageRunKind dco_decode_message_run_kind(dynamic raw);
 
   @protected
+  MiniGameResult dco_decode_mini_game_result(dynamic raw);
+
+  @protected
   ModCustomOverlayDef dco_decode_mod_custom_overlay_def(dynamic raw);
 
   @protected
@@ -443,6 +496,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   OnAirReportDto dco_decode_on_air_report_dto(dynamic raw);
 
   @protected
+  OnAirTickerConfig dco_decode_on_air_ticker_config(dynamic raw);
+
+  @protected
   String? dco_decode_opt_String(dynamic raw);
 
   @protected
@@ -457,6 +513,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ConnectionStateDto? dco_decode_opt_box_autoadd_connection_state_dto(
     dynamic raw,
   );
+
+  @protected
+  CreditsRollState? dco_decode_opt_box_autoadd_credits_roll_state(dynamic raw);
 
   @protected
   double? dco_decode_opt_box_autoadd_f_64(dynamic raw);
@@ -494,6 +553,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ObsWsStatus? dco_decode_opt_box_autoadd_obs_ws_status(dynamic raw);
 
   @protected
+  OnAirTickerConfig? dco_decode_opt_box_autoadd_on_air_ticker_config(
+    dynamic raw,
+  );
+
+  @protected
   OverlayConfig? dco_decode_opt_box_autoadd_overlay_config(dynamic raw);
 
   @protected
@@ -511,6 +575,23 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   QueueState? dco_decode_opt_box_autoadd_queue_state(dynamic raw);
 
   @protected
+  RouletteSpinResult? dco_decode_opt_box_autoadd_roulette_spin_result(
+    dynamic raw,
+  );
+
+  @protected
+  SetlistSong? dco_decode_opt_box_autoadd_setlist_song(dynamic raw);
+
+  @protected
+  SetlistState? dco_decode_opt_box_autoadd_setlist_state(dynamic raw);
+
+  @protected
+  StageArcadeState? dco_decode_opt_box_autoadd_stage_arcade_state(dynamic raw);
+
+  @protected
+  StageTimerState? dco_decode_opt_box_autoadd_stage_timer_state(dynamic raw);
+
+  @protected
   int? dco_decode_opt_box_autoadd_u_32(dynamic raw);
 
   @protected
@@ -518,6 +599,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<String>? dco_decode_opt_list_String(dynamic raw);
+
+  @protected
+  List<ActiveStreamConnection>? dco_decode_opt_list_active_stream_connection(
+    dynamic raw,
+  );
 
   @protected
   List<CommentItem>? dco_decode_opt_list_comment_item(dynamic raw);
@@ -538,6 +624,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<NgWordRule>? dco_decode_opt_list_ng_word_rule(dynamic raw);
 
   @protected
+  List<SoundPadItem>? dco_decode_opt_list_sound_pad_item(dynamic raw);
+
+  @protected
   List<StreamProfileSummary>? dco_decode_opt_list_stream_profile_summary(
     dynamic raw,
   );
@@ -553,6 +642,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   OverlayVisualStyle dco_decode_overlay_visual_style(dynamic raw);
+
+  @protected
+  OwnChannelConfig dco_decode_own_channel_config(dynamic raw);
 
   @protected
   PickedCommentState dco_decode_picked_comment_state(dynamic raw);
@@ -620,13 +712,37 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ResolvedYouTubeLive dco_decode_resolved_you_tube_live(dynamic raw);
 
   @protected
+  RouletteSpinResult dco_decode_roulette_spin_result(dynamic raw);
+
+  @protected
   SavedChannelItem dco_decode_saved_channel_item(dynamic raw);
+
+  @protected
+  SetlistSong dco_decode_setlist_song(dynamic raw);
+
+  @protected
+  SetlistState dco_decode_setlist_state(dynamic raw);
+
+  @protected
+  SoundPadItem dco_decode_sound_pad_item(dynamic raw);
+
+  @protected
+  StageArcadeState dco_decode_stage_arcade_state(dynamic raw);
+
+  @protected
+  StageTimerMode dco_decode_stage_timer_mode(dynamic raw);
+
+  @protected
+  StageTimerState dco_decode_stage_timer_state(dynamic raw);
 
   @protected
   StreamProfileSummary dco_decode_stream_profile_summary(dynamic raw);
 
   @protected
   StreamSessionSummary dco_decode_stream_session_summary(dynamic raw);
+
+  @protected
+  TwitCastingAuthStatus dco_decode_twit_casting_auth_status(dynamic raw);
 
   @protected
   int dco_decode_u_16(dynamic raw);
@@ -691,6 +807,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   String sse_decode_String(SseDeserializer deserializer);
 
   @protected
+  ActiveStreamConnection sse_decode_active_stream_connection(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   AppEvent sse_decode_app_event(SseDeserializer deserializer);
 
   @protected
@@ -732,6 +853,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ConnectionStateDto sse_decode_box_autoadd_connection_state_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  CreditsRollState sse_decode_box_autoadd_credits_roll_state(
     SseDeserializer deserializer,
   );
 
@@ -800,6 +926,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  OnAirTickerConfig sse_decode_box_autoadd_on_air_ticker_config(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   OverlayConfig sse_decode_box_autoadd_overlay_config(
     SseDeserializer deserializer,
   );
@@ -832,7 +963,35 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  RouletteSpinResult sse_decode_box_autoadd_roulette_spin_result(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   SavedChannelItem sse_decode_box_autoadd_saved_channel_item(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SetlistSong sse_decode_box_autoadd_setlist_song(SseDeserializer deserializer);
+
+  @protected
+  SetlistState sse_decode_box_autoadd_setlist_state(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SoundPadItem sse_decode_box_autoadd_sound_pad_item(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  StageArcadeState sse_decode_box_autoadd_stage_arcade_state(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  StageTimerState sse_decode_box_autoadd_stage_timer_state(
     SseDeserializer deserializer,
   );
 
@@ -892,6 +1051,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   ConnectionStatus sse_decode_connection_status(SseDeserializer deserializer);
 
   @protected
+  CreditsRollState sse_decode_credits_roll_state(SseDeserializer deserializer);
+
+  @protected
+  CreditsSection sse_decode_credits_section(SseDeserializer deserializer);
+
+  @protected
   double sse_decode_f_64(SseDeserializer deserializer);
 
   @protected
@@ -939,6 +1104,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<String> sse_decode_list_String(SseDeserializer deserializer);
 
   @protected
+  List<ActiveStreamConnection> sse_decode_list_active_stream_connection(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<bool> sse_decode_list_bool(SseDeserializer deserializer);
 
   @protected
@@ -951,6 +1121,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<ConnectionHistoryItem> sse_decode_list_connection_history_item(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<CreditsSection> sse_decode_list_credits_section(
     SseDeserializer deserializer,
   );
 
@@ -991,6 +1166,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<MessageRun> sse_decode_list_message_run(SseDeserializer deserializer);
+
+  @protected
+  List<MiniGameResult> sse_decode_list_mini_game_result(
+    SseDeserializer deserializer,
+  );
 
   @protected
   List<ModCustomOverlayDef> sse_decode_list_mod_custom_overlay_def(
@@ -1081,6 +1261,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<SetlistSong> sse_decode_list_setlist_song(SseDeserializer deserializer);
+
+  @protected
+  List<SoundPadItem> sse_decode_list_sound_pad_item(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<StreamProfileSummary> sse_decode_list_stream_profile_summary(
     SseDeserializer deserializer,
   );
@@ -1156,6 +1344,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   MessageRunKind sse_decode_message_run_kind(SseDeserializer deserializer);
 
   @protected
+  MiniGameResult sse_decode_mini_game_result(SseDeserializer deserializer);
+
+  @protected
   ModCustomOverlayDef sse_decode_mod_custom_overlay_def(
     SseDeserializer deserializer,
   );
@@ -1221,6 +1412,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   OnAirReportDto sse_decode_on_air_report_dto(SseDeserializer deserializer);
 
   @protected
+  OnAirTickerConfig sse_decode_on_air_ticker_config(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   String? sse_decode_opt_String(SseDeserializer deserializer);
 
   @protected
@@ -1235,6 +1431,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   ConnectionStateDto? sse_decode_opt_box_autoadd_connection_state_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  CreditsRollState? sse_decode_opt_box_autoadd_credits_roll_state(
     SseDeserializer deserializer,
   );
 
@@ -1280,6 +1481,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  OnAirTickerConfig? sse_decode_opt_box_autoadd_on_air_ticker_config(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   OverlayConfig? sse_decode_opt_box_autoadd_overlay_config(
     SseDeserializer deserializer,
   );
@@ -1305,6 +1511,31 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  RouletteSpinResult? sse_decode_opt_box_autoadd_roulette_spin_result(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SetlistSong? sse_decode_opt_box_autoadd_setlist_song(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SetlistState? sse_decode_opt_box_autoadd_setlist_state(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  StageArcadeState? sse_decode_opt_box_autoadd_stage_arcade_state(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  StageTimerState? sse_decode_opt_box_autoadd_stage_timer_state(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer);
 
   @protected
@@ -1312,6 +1543,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<String>? sse_decode_opt_list_String(SseDeserializer deserializer);
+
+  @protected
+  List<ActiveStreamConnection>? sse_decode_opt_list_active_stream_connection(
+    SseDeserializer deserializer,
+  );
 
   @protected
   List<CommentItem>? sse_decode_opt_list_comment_item(
@@ -1344,6 +1580,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  List<SoundPadItem>? sse_decode_opt_list_sound_pad_item(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   List<StreamProfileSummary>? sse_decode_opt_list_stream_profile_summary(
     SseDeserializer deserializer,
   );
@@ -1365,6 +1606,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   OverlayVisualStyle sse_decode_overlay_visual_style(
     SseDeserializer deserializer,
   );
+
+  @protected
+  OwnChannelConfig sse_decode_own_channel_config(SseDeserializer deserializer);
 
   @protected
   PickedCommentState sse_decode_picked_comment_state(
@@ -1444,7 +1688,30 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  RouletteSpinResult sse_decode_roulette_spin_result(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   SavedChannelItem sse_decode_saved_channel_item(SseDeserializer deserializer);
+
+  @protected
+  SetlistSong sse_decode_setlist_song(SseDeserializer deserializer);
+
+  @protected
+  SetlistState sse_decode_setlist_state(SseDeserializer deserializer);
+
+  @protected
+  SoundPadItem sse_decode_sound_pad_item(SseDeserializer deserializer);
+
+  @protected
+  StageArcadeState sse_decode_stage_arcade_state(SseDeserializer deserializer);
+
+  @protected
+  StageTimerMode sse_decode_stage_timer_mode(SseDeserializer deserializer);
+
+  @protected
+  StageTimerState sse_decode_stage_timer_state(SseDeserializer deserializer);
 
   @protected
   StreamProfileSummary sse_decode_stream_profile_summary(
@@ -1453,6 +1720,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   StreamSessionSummary sse_decode_stream_session_summary(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  TwitCastingAuthStatus sse_decode_twit_casting_auth_status(
     SseDeserializer deserializer,
   );
 
@@ -1534,6 +1806,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_String(String self, SseSerializer serializer);
 
   @protected
+  void sse_encode_active_stream_connection(
+    ActiveStreamConnection self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_app_event(AppEvent self, SseSerializer serializer);
 
   @protected
@@ -1584,6 +1862,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_connection_state_dto(
     ConnectionStateDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_credits_roll_state(
+    CreditsRollState self,
     SseSerializer serializer,
   );
 
@@ -1669,6 +1953,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_on_air_ticker_config(
+    OnAirTickerConfig self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_overlay_config(
     OverlayConfig self,
     SseSerializer serializer,
@@ -1717,8 +2007,44 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_box_autoadd_roulette_spin_result(
+    RouletteSpinResult self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_box_autoadd_saved_channel_item(
     SavedChannelItem self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_setlist_song(
+    SetlistSong self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_setlist_state(
+    SetlistState self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_sound_pad_item(
+    SoundPadItem self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_stage_arcade_state(
+    StageArcadeState self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_stage_timer_state(
+    StageTimerState self,
     SseSerializer serializer,
   );
 
@@ -1792,6 +2118,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_credits_roll_state(
+    CreditsRollState self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_credits_section(
+    CreditsSection self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_f_64(double self, SseSerializer serializer);
 
   @protected
@@ -1843,6 +2181,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_list_String(List<String> self, SseSerializer serializer);
 
   @protected
+  void sse_encode_list_active_stream_connection(
+    List<ActiveStreamConnection> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_bool(List<bool> self, SseSerializer serializer);
 
   @protected
@@ -1860,6 +2204,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_connection_history_item(
     List<ConnectionHistoryItem> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_credits_section(
+    List<CreditsSection> self,
     SseSerializer serializer,
   );
 
@@ -1908,6 +2258,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_list_message_run(
     List<MessageRun> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_mini_game_result(
+    List<MiniGameResult> self,
     SseSerializer serializer,
   );
 
@@ -2026,6 +2382,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_list_setlist_song(
+    List<SetlistSong> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_sound_pad_item(
+    List<SoundPadItem> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_stream_profile_summary(
     List<StreamProfileSummary> self,
     SseSerializer serializer,
@@ -2122,6 +2490,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_mini_game_result(
+    MiniGameResult self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_mod_custom_overlay_def(
     ModCustomOverlayDef self,
     SseSerializer serializer,
@@ -2206,6 +2580,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_on_air_ticker_config(
+    OnAirTickerConfig self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_String(String? self, SseSerializer serializer);
 
   @protected
@@ -2223,6 +2603,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_opt_box_autoadd_connection_state_dto(
     ConnectionStateDto? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_credits_roll_state(
+    CreditsRollState? self,
     SseSerializer serializer,
   );
 
@@ -2278,6 +2664,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_on_air_ticker_config(
+    OnAirTickerConfig? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_overlay_config(
     OverlayConfig? self,
     SseSerializer serializer,
@@ -2308,6 +2700,36 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_roulette_spin_result(
+    RouletteSpinResult? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_setlist_song(
+    SetlistSong? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_setlist_state(
+    SetlistState? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_stage_arcade_state(
+    StageArcadeState? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_stage_timer_state(
+    StageTimerState? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_u_32(int? self, SseSerializer serializer);
 
   @protected
@@ -2315,6 +2737,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_opt_list_String(List<String>? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_list_active_stream_connection(
+    List<ActiveStreamConnection>? self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_opt_list_comment_item(
@@ -2353,6 +2781,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_list_sound_pad_item(
+    List<SoundPadItem>? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_list_stream_profile_summary(
     List<StreamProfileSummary>? self,
     SseSerializer serializer,
@@ -2376,6 +2810,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_overlay_visual_style(
     OverlayVisualStyle self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_own_channel_config(
+    OwnChannelConfig self,
     SseSerializer serializer,
   );
 
@@ -2479,8 +2919,41 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_roulette_spin_result(
+    RouletteSpinResult self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_saved_channel_item(
     SavedChannelItem self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_setlist_song(SetlistSong self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_setlist_state(SetlistState self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_sound_pad_item(SoundPadItem self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_stage_arcade_state(
+    StageArcadeState self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_stage_timer_mode(
+    StageTimerMode self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_stage_timer_state(
+    StageTimerState self,
     SseSerializer serializer,
   );
 
@@ -2493,6 +2966,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_stream_session_summary(
     StreamSessionSummary self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_twit_casting_auth_status(
+    TwitCastingAuthStatus self,
     SseSerializer serializer,
   );
 

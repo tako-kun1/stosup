@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Stosup オンエアティッカー＆札</title>
+<link rel="icon" href="/favicon.ico" />
+<script src="/overlay/stosup-overlay.js"></script>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%;
+    height: 100%;
+    background: transparent !important;
+    overflow: hidden;
+    font-family: var(--font-family, "BIZ UDPGothic", "Yu Gothic UI", "Meiryo", sans-serif);
+    -webkit-font-smoothing: antialiased;
+  }
+  .stage {
+    width: 100%;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    padding: 18px 22px;
+    gap: 14px;
+  }
+  .top-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .status-plate {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    background: rgba(15, 18, 25, 0.92);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-left: 5px solid var(--status-color, #ef4444);
+    border-radius: 6px;
+    padding: 8px 16px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.36);
+  }
+  .status-dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: var(--status-color, #ef4444);
+    box-shadow: 0 0 10px var(--status-color, #ef4444);
+    animation: pulse 1.8s ease-in-out infinite;
+  }
+  @keyframes pulse {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.45; transform: scale(0.82); }
+  }
+  .status-main {
+    color: #ffffff;
+    font-weight: 900;
+    font-size: 18px;
+    letter-spacing: 0.08em;
+  }
+  .status-sub {
+    color: rgba(241, 245, 249, 0.86);
+    font-weight: 700;
+    font-size: 14px;
+    padding-left: 8px;
+    border-left: 1px solid rgba(255, 255, 255, 0.18);
+  }
+  .clock-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .metric-pill {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 8px;
+    background: rgba(15, 18, 25, 0.9);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 6px;
+    padding: 7px 14px;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.32);
+  }
+  .metric-tag {
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: 0.08em;
+    color: var(--accent, #38bdf8);
+  }
+  .metric-val {
+    font-size: 19px;
+    font-weight: 800;
+    color: #f8fafc;
+    font-variant-numeric: tabular-nums;
+  }
+  .ticker-bar {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    background: rgba(15, 18, 25, 0.92);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-left: 5px solid var(--accent, #38bdf8);
+    border-radius: 6px;
+    overflow: hidden;
+    height: 44px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.38);
+  }
+  .ticker-badge {
+    flex-shrink: 0;
+    background: var(--accent, #38bdf8);
+    color: #0b1120;
+    font-weight: 900;
+    font-size: 12px;
+    letter-spacing: 0.08em;
+    padding: 0 14px;
+    height: 100%;
+    display: flex;
+    align-items: center;
+  }
+  .ticker-viewport {
+    flex: 1;
+    overflow: hidden;
+    white-space: nowrap;
+    position: relative;
+  }
+  .ticker-track {
+    display: inline-block;
+    padding-left: 100%;
+    color: #f8fafc;
+    font-size: 16px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    animation: tickerScroll var(--ticker-sec, 28s) linear infinite;
+  }
+  @keyframes tickerScroll {
+    0% { transform: translateX(0); }
+    100% { transform: translateX(-100%); }
+  }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+  <div class="stage">
+    <div class="top-bar">
+      <div class="status-plate" id="statusPlate">
+        <span class="status-dot"></span>
+        <span class="status-main" id="statusMain">ON AIR</span>
+        <span class="status-sub" id="statusSub">配信中</span>
+      </div>
+      <div class="clock-group">
+        <div class="metric-pill" id="clockPill">
+          <span class="metric-tag">TIME</span>
+          <span class="metric-val" id="clockVal">00:00:00</span>
+        </div>
+        <div class="metric-pill" id="elapsedPill">
+          <span class="metric-tag">ELAPSED</span>
+          <span class="metric-val" id="elapsedVal">00:00:00</span>
+        </div>
+      </div>
+    </div>
+    <div class="ticker-bar" id="tickerBar">
+      <div class="ticker-badge">INFO</div>
+      <div class="ticker-viewport">
+        <div class="ticker-track" id="tickerTrack"></div>
+      </div>
+    </div>
+  </div>
+<script>
+  let ticker = {
+    status_label: 'ON AIR',
+    status_sublabel: '配信中',
+    status_color: '#EF4444',
+    show_clock: true,
+    show_elapsed: true,
+    elapsed_started_at_ms: null,
+    show_ticker_bar: true,
+    ticker_items: [],
+    ticker_speed_sec: 28,
+    accent_color: '#38BDF8'
+  };
+
+  const statusMainEl = document.getElementById('statusMain');
+  const statusSubEl = document.getElementById('statusSub');
+  const clockPillEl = document.getElementById('clockPill');
+  const clockValEl = document.getElementById('clockVal');
+  const elapsedPillEl = document.getElementById('elapsedPill');
+  const elapsedValEl = document.getElementById('elapsedVal');
+  const tickerBarEl = document.getElementById('tickerBar');
+  const tickerTrackEl = document.getElementById('tickerTrack');
+
+  function pad2(n) { return String(Math.floor(Math.max(0, n))).padStart(2, '0'); }
+
+  function formatDuration(ms) {
+    const totalSec = Math.floor(Math.max(0, ms) / 1000);
+    const h = Math.floor(totalSec / 3600);
+    const m = Math.floor((totalSec % 3600) / 60);
+    const s = totalSec % 60;
+    return `${pad2(h)}:${pad2(m)}:${pad2(s)}`;
+  }
+
+  function renderStatic() {
+    document.documentElement.style.setProperty(
+      '--status-color',
+      StosupOverlay.safeCssColor(ticker.status_color, '#EF4444')
+    );
+    document.documentElement.style.setProperty(
+      '--accent',
+      StosupOverlay.safeCssColor(ticker.accent_color, '#38BDF8')
+    );
+    const speed = Math.min(120, Math.max(10, Number(ticker.ticker_speed_sec) || 28));
+    document.documentElement.style.setProperty('--ticker-sec', `${speed}s`);
+
+    statusMainEl.textContent = ticker.status_label || 'ON AIR';
+    const sub = (ticker.status_sublabel || '').trim();
+    statusSubEl.textContent = sub;
+    statusSubEl.classList.toggle('hidden', !sub);
+
+    clockPillEl.classList.toggle('hidden', !ticker.show_clock);
+    elapsedPillEl.classList.toggle('hidden', !ticker.show_elapsed);
+
+    const items = (ticker.ticker_items || []).map(s => String(s || '').trim()).filter(Boolean);
+    const showBar = Boolean(ticker.show_ticker_bar) && items.length > 0;
+    tickerBarEl.classList.toggle('hidden', !showBar);
+    const joined = items.join('　　／　　');
+    if (tickerTrackEl.textContent !== joined) {
+      tickerTrackEl.textContent = joined;
+      tickerTrackEl.style.animation = 'none';
+      void tickerTrackEl.offsetWidth;
+      tickerTrackEl.style.animation = '';
+    }
+    tickClock();
+  }
+
+  function tickClock() {
+    const now = new Date();
+    if (ticker.show_clock) {
+      clockValEl.textContent = `${pad2(now.getHours())}:${pad2(now.getMinutes())}:${pad2(now.getSeconds())}`;
+    }
+    if (ticker.show_elapsed) {
+      if (typeof ticker.elapsed_started_at_ms === 'number' && ticker.elapsed_started_at_ms > 0) {
+        elapsedValEl.textContent = formatDuration(Date.now() - ticker.elapsed_started_at_ms);
+      } else {
+        elapsedValEl.textContent = '00:00:00';
+      }
+    }
+  }
+
+  function handleWsMessage(data) {
+    if (data.type === 'snapshot') {
+      if (data.on_air_ticker) ticker = Object.assign(ticker, data.on_air_ticker);
+      renderStatic();
+    } else if (data.type === 'on_air_ticker') {
+      if (data.ticker) ticker = Object.assign(ticker, data.ticker);
+      renderStatic();
+    }
+  }
+
+  setInterval(tickClock, 500);
+  renderStatic();
+  StosupOverlay.connectWebSocket('ticker', handleWsMessage);
+</script>
+</body>
+</html>

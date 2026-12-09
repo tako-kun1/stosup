@@ -5,6 +5,7 @@ import '../src/rust/models.dart';
 import '../state/stosup_controller.dart';
 import '../theme/app_theme.dart';
 import '../widgets/license_agreement_screen.dart';
+import '../widgets/own_channel_form.dart';
 import '../widgets/qr_code_view.dart';
 import '../widgets/release_notes_dialog.dart';
 import '../widgets/update_dialog.dart';
@@ -22,9 +23,11 @@ class SettingsScreen extends StatefulWidget {
 class _SettingsScreenState extends State<SettingsScreen> {
   late TextEditingController _clientIdCtrl;
   final _clientSecretCtrl = TextEditingController();
+  final _tcTokenCtrl = TextEditingController();
   late TextEditingController _pinCtrl;
   String _lastSyncedPin = '';
   bool _obscureSecret = true;
+  bool _obscureTcToken = true;
   bool _generatingDiag = false;
   String? _lastGeneratedDiagSummary;
 
@@ -41,6 +44,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   void dispose() {
     _clientIdCtrl.dispose();
     _clientSecretCtrl.dispose();
+    _tcTokenCtrl.dispose();
     _pinCtrl.dispose();
     super.dispose();
   }
@@ -473,6 +477,36 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           const SizedBox(height: 14),
 
+          // 自分のチャンネル（各配信サイトごとに任意）カード
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(Icons.badge_outlined, color: p.accent, size: 20),
+                      const SizedBox(width: 8),
+                      const Text(
+                        '自分のチャンネル（任意）',
+                        style: TextStyle(
+                            fontSize: 15.5, fontWeight: FontWeight.bold),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  // 保存・初回案内で設定が変わったら、正規化後の値で入力欄を作り直す
+                  OwnChannelForm(
+                    key: ValueKey(ctrl.ownChannelConfig),
+                    controller: ctrl,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
+
           // ウィンドウ記憶 ＆ キーボードショートカットカード
           _buildUsabilityAndShortcutsCard(context, ctrl, p),
           const SizedBox(height: 14),
@@ -839,6 +873,110 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           onPressed: ctrl.disconnectOAuth,
                           icon: const Icon(Icons.logout, size: 17),
                           label: const Text('連携を解除'),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 14),
+
+          // ツイキャス公式 API v2 アクセストークン設定カード
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.podcasts,
+                          color: Color(0xFF0EA5E9), size: 20),
+                      const SizedBox(width: 8),
+                      Text(
+                        'ツイキャス公式 API v2 連携（任意・投稿対応）',
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w800,
+                          color: p.textPrimary,
+                        ),
+                      ),
+                      const Spacer(),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: (ctrl.twitCastingAuthStatus.hasAccessToken
+                                  ? p.success
+                                  : p.textMuted)
+                              .withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          ctrl.twitCastingAuthStatus.hasAccessToken
+                              ? 'トークン設定済み'
+                              : '未設定（ログイン不要モード利用可）',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: ctrl.twitCastingAuthStatus.hasAccessToken
+                                ? p.success
+                                : p.textSecondary,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'ツイキャスは通常「ログイン不要モード」でリアルタイム受信できます。公式 API v2 のアクセストークンを登録すると、安定ポーリングや Stosup からのコメント投稿も利用できます（Windows DPAPI で暗号化保存され、バックアップにも含まれません）。',
+                    style: TextStyle(fontSize: 12, color: p.textSecondary),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _tcTokenCtrl,
+                    obscureText: _obscureTcToken,
+                    decoration: InputDecoration(
+                      labelText: ctrl.twitCastingAuthStatus.hasAccessToken
+                          ? 'ツイキャス API v2 アクセストークン（設定済み・更新時のみ入力）'
+                          : 'ツイキャス API v2 アクセストークン (Bearer)',
+                      isDense: true,
+                      suffixIcon: IconButton(
+                        icon: Icon(
+                          _obscureTcToken
+                              ? Icons.visibility_outlined
+                              : Icons.visibility_off_outlined,
+                          size: 18,
+                        ),
+                        onPressed: () =>
+                            setState(() => _obscureTcToken = !_obscureTcToken),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      FilledButton.tonalIcon(
+                        onPressed: () async {
+                          final tok = _tcTokenCtrl.text.trim();
+                          if (tok.isEmpty) return;
+                          await ctrl.saveTwitCastingAccessToken(tok);
+                          _tcTokenCtrl.clear();
+                        },
+                        icon: const Icon(Icons.save_outlined, size: 17),
+                        label: const Text('トークンを暗号化保存'),
+                      ),
+                      if (ctrl.twitCastingAuthStatus.hasAccessToken)
+                        TextButton.icon(
+                          style: TextButton.styleFrom(
+                              foregroundColor: p.danger),
+                          onPressed: () =>
+                              ctrl.saveTwitCastingAccessToken(null),
+                          icon: const Icon(Icons.delete_outline, size: 17),
+                          label: const Text('トークンを削除'),
                         ),
                     ],
                   ),

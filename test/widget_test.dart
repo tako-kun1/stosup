@@ -13,11 +13,13 @@ import 'package:stosup/screens/highlight_rules_screen.dart';
 import 'package:stosup/screens/lottery_screen.dart';
 import 'package:stosup/screens/media_reaction_screen.dart';
 import 'package:stosup/screens/mods_screen.dart';
+import 'package:stosup/screens/on_air_deck_screen.dart';
 import 'package:stosup/screens/overlay_screen.dart';
 import 'package:stosup/screens/poll_screen.dart';
 import 'package:stosup/screens/queue_screen.dart';
 import 'package:stosup/screens/report_screen.dart';
 import 'package:stosup/screens/settings_screen.dart';
+import 'package:stosup/screens/stage_play_screen.dart';
 import 'package:stosup/screens/superchat_screen.dart';
 import 'package:stosup/screens/users_screen.dart';
 import 'package:stosup/src/rust/models.dart';
@@ -567,7 +569,7 @@ void main() {
       ),
     ];
     ctrl.comments = [
-      CommentItem(
+      CommentItem(fromOtherChannel: false, 
         id: 'c-1',
         sessionId: 'sess-1',
         platform: PlatformKind.demo,
@@ -957,7 +959,7 @@ void main() {
       ctrl.handleEventForTest(
         AppEvent(
           kind: AppEventKind.commentReceived,
-          comment: CommentItem(
+          comment: CommentItem(fromOtherChannel: false, 
             id: 'burst-$i',
             sessionId: 's1',
             platform: PlatformKind.demo,
@@ -1533,6 +1535,9 @@ void main() {
       mediaCustomCss: savedConfigs.first.mediaCustomCss,
       visualStyles:
           Map<String, OverlayVisualStyle>.from(savedConfigs.first.visualStyles),
+      commentDisplayMode: savedConfigs.first.commentDisplayMode,
+      commentAvatarFrame: savedConfigs.first.commentAvatarFrame,
+      showPlatformBadges: savedConfigs.first.showPlatformBadges,
     );
     ctrl.handleEventForTest(
       AppEvent(
@@ -1596,6 +1601,9 @@ void main() {
       mediaCustomCss: savedConfigs.last.mediaCustomCss,
       visualStyles:
           Map<String, OverlayVisualStyle>.from(savedConfigs.last.visualStyles),
+      commentDisplayMode: savedConfigs.last.commentDisplayMode,
+      commentAvatarFrame: savedConfigs.last.commentAvatarFrame,
+      showPlatformBadges: savedConfigs.last.showPlatformBadges,
     );
     ctrl.handleEventForTest(
       AppEvent(
@@ -1798,7 +1806,7 @@ void main() {
     // 多数コメントを投入してスマート自動スクロール一時停止 → 新着バッジ → 復帰を確認
     ctrl.comments = List.generate(
       35,
-      (i) => CommentItem(
+      (i) => CommentItem(fromOtherChannel: false, 
         id: 'c-$i',
         sessionId: 's1',
         platform: PlatformKind.demo,
@@ -1829,7 +1837,7 @@ void main() {
     // 一時停止中に新着コメントが到着 → 未読新着カウント付きボタンになる
     ctrl.comments = [
       ...ctrl.comments,
-      const CommentItem(
+      const CommentItem(fromOtherChannel: false, 
         id: 'c-new',
         sessionId: 's1',
         platform: PlatformKind.demo,
@@ -2017,6 +2025,214 @@ void main() {
     expect(copiedClipboardText, contains('-----BEGIN STOSUP DIAGNOSTIC-----'));
     expect(copiedClipboardText, contains('-----END STOSUP DIAGNOSTIC-----'));
   });
+
+  testWidgets('オンエアデッキとステージ企画画面がエラーなく描画・タブ切替できる',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1400, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final ctrl = StosupController();
+    addTearDown(ctrl.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.darkTheme(),
+        home: Scaffold(body: OnAirDeckScreen(controller: ctrl)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('オンエアデッキ'), findsOneWidget);
+    expect(find.text('配信ステータス札（クイック切替）'), findsOneWidget);
+
+    await tester.tap(find.text('ステージタイマー＆達成ゲージ'));
+    await tester.pumpAndSettle();
+    expect(find.text('目標達成プログレスゲージを表示する'), findsOneWidget);
+
+    await tester.tap(find.text('ワンタップ SE パッド'));
+    await tester.pumpAndSettle();
+    expect(find.text('SE パッドを追加'), findsOneWidget);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.darkTheme(),
+        home: Scaffold(body: StagePlayScreen(controller: ctrl)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('ステージ企画'), findsOneWidget);
+    expect(find.text('配信履歴からクレジット自動生成'), findsOneWidget);
+
+    await tester.tap(find.text('歌枠セットリスト'));
+    await tester.pumpAndSettle();
+    expect(find.text('NOW SINGING（現在歌唱中）'), findsOneWidget);
+
+    await tester.tap(find.text('ルーレット＆ミニゲーム'));
+    await tester.pumpAndSettle();
+    expect(find.text('トピックルーレット'), findsOneWidget);
+  });
+
+  testWidgets('トークモニターでリンクから接続先が自動判別され接続中バッジが表示される',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1400, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final ctrl = StosupController()
+      ..connectionState = const ConnectionStateDto(
+        status: ConnectionStatus.connected,
+        platform: PlatformKind.twitch,
+        mode: ConnectionMode.twitchIrc,
+        streamTitle: 'Twitch: #demo_channel',
+        streamId: 'demo_channel',
+        sessionId: 'sess-tw-1',
+        canPostChat: false,
+        reconnectAttempt: 0,
+      );
+    addTearDown(ctrl.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.darkTheme(),
+        home: Scaffold(body: CommentsScreen(controller: ctrl)),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Twitch 接続中'), findsOneWidget);
+    expect(find.text('Twitch: #demo_channel'), findsOneWidget);
+
+    // 接続中も配信先の追加欄が常に表示され、リンクから接続先が自動判別される
+    expect(find.text('配信先 0/6'), findsOneWidget);
+    expect(find.text('切断'), findsOneWidget);
+    final urlField = find.byKey(const Key('add_destination_field'));
+    expect(urlField, findsOneWidget);
+
+    await tester.enterText(urlField, 'https://www.twitch.tv/shroud');
+    await tester.pump();
+    expect(find.text('追加先: Twitch'), findsOneWidget);
+
+    await tester.enterText(urlField, 'https://live.nicovideo.jp/watch/lv123456789');
+    await tester.pump();
+    expect(find.text('追加先: ニコニコ生放送'), findsOneWidget);
+
+    await tester.enterText(urlField, 'https://twitcasting.tv/c:singer');
+    await tester.pump();
+    expect(find.text('追加先: ツイキャス'), findsOneWidget);
+
+    await tester.enterText(urlField, 'https://www.youtube.com/watch?v=dQw4w9WgXcQ');
+    await tester.pump();
+    expect(find.text('追加先: YouTube'), findsOneWidget);
+    expect(find.text('追加'), findsOneWidget);
+    expect(find.text('切り替え'), findsOneWidget);
+
+    await tester.enterText(urlField, 'https://example.com/live');
+    await tester.pump();
+    expect(find.text('接続先を判別できません'), findsOneWidget);
+  });
+
+  testWidgets('マルチストリーム同時接続バーに複数プラットフォームと個別切断が表示される',
+      (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1400, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final ctrl = StosupController()
+      ..connectionState = const ConnectionStateDto(
+        status: ConnectionStatus.connected,
+        platform: PlatformKind.youTube,
+        mode: ConnectionMode.youTubeInnerTube,
+        streamTitle: 'YT 同時配信枠',
+        streamId: 'dQw4w9WgXcQ',
+        sessionId: 'sess-multi-1',
+        canPostChat: false,
+        reconnectAttempt: 0,
+      )
+      ..activeConnections = const [
+        ActiveStreamConnection(isOtherChannel: false, 
+          connectionId: 'youtube:dQw4w9WgXcQ',
+          status: ConnectionStatus.connected,
+          platform: PlatformKind.youTube,
+          mode: ConnectionMode.youTubeInnerTube,
+          streamTitle: 'YT 同時配信枠',
+          streamId: 'dQw4w9WgXcQ',
+          canPostChat: false,
+          reconnectAttempt: 0,
+          connectedAtMs: 0,
+        ),
+        ActiveStreamConnection(isOtherChannel: false, 
+          connectionId: 'twitch:shroud',
+          status: ConnectionStatus.connected,
+          platform: PlatformKind.twitch,
+          mode: ConnectionMode.twitchIrc,
+          streamTitle: 'Twitch: #shroud',
+          streamId: 'shroud',
+          canPostChat: false,
+          reconnectAttempt: 0,
+          connectedAtMs: 1000,
+        ),
+        ActiveStreamConnection(isOtherChannel: false, 
+          connectionId: 'niconico:lv12345',
+          status: ConnectionStatus.connected,
+          platform: PlatformKind.niconico,
+          mode: ConnectionMode.niconicoLive,
+          streamTitle: 'ニコ生雑談',
+          streamId: 'lv12345',
+          canPostChat: false,
+          reconnectAttempt: 0,
+          connectedAtMs: 2000,
+        ),
+      ]
+      ..comments = [
+        const CommentItem(fromOtherChannel: false, 
+          id: 'c-tw-fav',
+          sessionId: 'sess-multi-1',
+          platform: PlatformKind.twitch,
+          userId: 'tw:1',
+          userName: 'ツイッチ太郎',
+          userIconUrl: '',
+          userMemo: '',
+          isFirstTime: false,
+          message: 'こんにちは！',
+          messageRuns: [],
+          timestampMs: 1730000000000,
+          isOwner: false,
+          isModerator: false,
+          isMember: false,
+          isBanned: false,
+          isNgMasked: false,
+          hiddenFromOverlay: false,
+        ),
+      ];
+    addTearDown(ctrl.dispose);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.darkTheme(),
+        home: Scaffold(body: CommentsScreen(controller: ctrl)),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('マルチ接続中 (3枠)'), findsOneWidget);
+    expect(find.text('配信先 3/6'), findsOneWidget);
+    expect(find.byKey(const Key('add_destination_field')), findsOneWidget);
+    expect(find.text('全切断'), findsOneWidget);
+    expect(find.textContaining('[YT] YT 同時配信枠'), findsOneWidget);
+    expect(find.textContaining('[TW] Twitch: #shroud'), findsOneWidget);
+    expect(find.textContaining('[ニコ生] ニコ生雑談'), findsOneWidget);
+
+    // ユーザー名のすぐ左に 1:1 ファビコンと文字バッジの両方が表示されること
+    final favFinder = find.byKey(const ValueKey('platform_favicon_c-tw-fav'));
+    expect(favFinder, findsOneWidget);
+    final favSize = tester.getSize(favFinder);
+    expect(favSize.width, 14);
+    expect(favSize.height, 14);
+    expect(find.text('ツイッチ太郎'), findsOneWidget);
+  });
 }
 
 OverlayConfig _cloneOverlayConfigWithFontSize(OverlayConfig c, int fontSize) {
@@ -2065,6 +2281,9 @@ OverlayConfig _cloneOverlayConfigWithFontSize(OverlayConfig c, int fontSize) {
     queueCustomCss: c.queueCustomCss,
     mediaCustomCss: c.mediaCustomCss,
     visualStyles: Map<String, OverlayVisualStyle>.from(c.visualStyles),
+    commentDisplayMode: c.commentDisplayMode,
+    commentAvatarFrame: c.commentAvatarFrame,
+    showPlatformBadges: c.showPlatformBadges,
   );
 }
 

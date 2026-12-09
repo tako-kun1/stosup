@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../src/rust/models.dart';
+import '../state/connection_detector.dart';
 import '../state/stosup_controller.dart';
 import '../theme/app_theme.dart';
 import '../widgets/feature_toggle_banner.dart';
@@ -9,6 +10,7 @@ import '../widgets/user_avatar.dart';
 
 enum _CommentFilter {
   all,
+  unread,
   firstTime,
   member,
   monetization,
@@ -36,12 +38,18 @@ class _CommentsScreenState extends State<CommentsScreen> {
   final _postChatCtrl = TextEditingController();
   final _scrollCtrl = ScrollController();
 
-  ConnectionMode _selectedMode = ConnectionMode.youTubeInnerTube;
   _CommentFilter _filter = _CommentFilter.all;
+  /// 接続中に配信先を追加する常設入力欄
+  final _addCtrl = TextEditingController();
+  final _addFocus = FocusNode();
+  PlatformKind? _platformFilter;
   String _searchQuery = '';
   bool _autoScroll = true;
   bool _rightPanelCollapsed = false;
   bool _isProgrammaticScroll = false;
+  // 最後に開始した自動スクロールの番号。古いアニメーションが中断されて完了扱いになっても、
+  // 実行中の新しいアニメーションの「自動スクロール中」フラグを消さないために使う
+  int _programmaticScrollToken = 0;
   int _unreadWhilePaused = 0;
   int _lastCommentCount = 0;
   String? _lastCommentId;
@@ -52,6 +60,7 @@ class _CommentsScreenState extends State<CommentsScreen> {
   int _cachedSourceLen = -1;
   String? _cachedSourceLastId;
   _CommentFilter? _cachedFilterMode;
+  PlatformKind? _cachedPlatformFilter;
   String _cachedFilterQuery = '';
   List<CommentItem> _cachedFilteredComments = const [];
 
@@ -59,6 +68,7 @@ class _CommentsScreenState extends State<CommentsScreen> {
   void initState() {
     super.initState();
     _scrollCtrl.addListener(_onScrollChanged);
+    _addFocus.addListener(_onAddFocusChanged);
     widget.controller.registerScreenShortcuts(0, onSearch: _focusSearchField);
   }
 
@@ -76,6 +86,9 @@ class _CommentsScreenState extends State<CommentsScreen> {
     widget.controller.unregisterScreenShortcuts(0);
     _scrollCtrl.removeListener(_onScrollChanged);
     _urlCtrl.dispose();
+    _addFocus.removeListener(_onAddFocusChanged);
+    _addCtrl.dispose();
+    _addFocus.dispose();
     _searchCtrl.dispose();
     _searchFocusNode.dispose();
     _demoUserCtrl.dispose();
@@ -83,6 +96,10 @@ class _CommentsScreenState extends State<CommentsScreen> {
     _postChatCtrl.dispose();
     _scrollCtrl.dispose();
     super.dispose();
+  }
+
+  void _onAddFocusChanged() {
+    if (mounted) setState(() {});
   }
 
   void _focusSearchField() {
@@ -115,16 +132,27 @@ class _CommentsScreenState extends State<CommentsScreen> {
       _autoScroll = true;
       _unreadWhilePaused = 0;
     });
+    _animateToBottom(const Duration(milliseconds: 200));
+  }
+
+  /// 最下部へ自動スクロールする。アニメーション中に次のコメントが届いて新しいスクロールが始まると
+  /// 前のアニメーションは中断され完了扱いになるが、最後に開始したものが終わるまでフラグは維持する
+  void _animateToBottom(Duration duration) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_scrollCtrl.hasClients) return;
+      final token = ++_programmaticScrollToken;
       _isProgrammaticScroll = true;
       _scrollCtrl
           .animateTo(
             _scrollCtrl.position.maxScrollExtent,
-            duration: const Duration(milliseconds: 200),
+            duration: duration,
             curve: Curves.easeOut,
           )
-          .whenComplete(() => _isProgrammaticScroll = false);
+          .whenComplete(() {
+            if (token == _programmaticScrollToken) {
+              _isProgrammaticScroll = false;
+            }
+          });
     });
   }
 
@@ -139,17 +167,7 @@ class _CommentsScreenState extends State<CommentsScreen> {
     _lastCommentId = lastId;
 
     if (_autoScroll) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || !_scrollCtrl.hasClients) return;
-        _isProgrammaticScroll = true;
-        _scrollCtrl
-            .animateTo(
-              _scrollCtrl.position.maxScrollExtent,
-              duration: const Duration(milliseconds: 180),
-              curve: Curves.easeOut,
-            )
-            .whenComplete(() => _isProgrammaticScroll = false);
-      });
+      _animateToBottom(const Duration(milliseconds: 180));
     } else if (delta > 0) {
       _unreadWhilePaused += delta;
     }
@@ -285,6 +303,347 @@ class _CommentsScreenState extends State<CommentsScreen> {
     }
   }
 
+  static const _maxSimultaneousStreams = 6;
+
+  /// 未接続時の配信リンク入力欄と「接続」ボタン
+  Widget _buildLinkInputRow(StosupController ctrl, StosupPalette p) {
+    void connect() {
+      if (ctrl.isConnecting || _urlCtrl.text.trim().isEmpty) return;
+      ctrl.connectAuto(_urlCtrl.text);
+    }
+
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 640),
+            child: ValueListenableBuilder<TextEditingValue>(
+              valueListenable: _urlCtrl,
+              builder: (context, value, _) {
+                final detected = detectPlatform(value.text);
+                final hasText = value.text.trim().isNotEmpty;
+                return TextField(
+                  controller: _urlCtrl,
+                  decoration: InputDecoration(
+                    prefixIcon: Icon(
+                      Icons.live_tv,
+                      color: detected == null
+                          ? p.textMuted
+                          : _platformBadgeColor(detected, p),
+                      size: 19,
+                    ),
+                    labelText: '配信ページのリンクを入力...',
+                    hintText: '例: youtube.com/watch?v=... / twitch.tv/... / live.nicovideo.jp/watch/lv... / twitcasting.tv/...',
+                    helperText: !hasText
+                        ? null
+                        : detected == null
+                        ? '接続先を判別できません'
+                        : '接続先: ${platformDisplayName(detected)}',
+                    helperStyle: TextStyle(
+                      fontSize: 11,
+                      color: detected == null ? p.warning : p.textSecondary,
+                    ),
+                  ),
+                  onSubmitted: (_) => connect(),
+                );
+              },
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        Padding(
+          padding: const EdgeInsets.only(top: 6),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              FilledButton.icon(
+                onPressed: ctrl.isConnecting ? null : connect,
+                icon: ctrl.isConnecting
+                    ? const SizedBox(
+                        width: 15,
+                        height: 15,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.play_arrow, size: 18),
+                label: const Text('接続'),
+              ),
+              const SizedBox(width: 4),
+              _buildConnectionMoreMenu(ctrl),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// 接続中の配信先一覧と、その隣に常設する「＋ 配信先を追加」入力欄
+  Widget _buildDestinationStrip(StosupController ctrl, StosupPalette p) {
+    final conns = ctrl.activeConnections;
+    final atLimit = conns.length >= _maxSimultaneousStreams;
+
+    Future<void> addStream() async {
+      if (ctrl.isConnecting || atLimit || _addCtrl.text.trim().isEmpty) return;
+      final before = ctrl.activeConnections.length;
+      await ctrl.addStreamConnectionAuto(_addCtrl.text);
+      if (!mounted) return;
+      if (ctrl.activeConnections.length > before) _addCtrl.clear();
+    }
+
+    Future<void> switchTo() async {
+      if (ctrl.isConnecting || _addCtrl.text.trim().isEmpty) return;
+      await ctrl.connectAuto(_addCtrl.text);
+      if (!mounted) return;
+      final st = ctrl.connectionState.status;
+      if (st == ConnectionStatus.connected ||
+          st == ConnectionStatus.reconnecting) {
+        _addCtrl.clear();
+      }
+    }
+
+    final addField = ValueListenableBuilder<TextEditingValue>(
+      valueListenable: _addCtrl,
+      builder: (context, value, _) {
+        final detected = detectPlatform(value.text);
+        final hasText = value.text.trim().isNotEmpty;
+        return Row(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SizedBox(
+              width: 340,
+              child: TextField(
+                key: const Key('add_destination_field'),
+                controller: _addCtrl,
+                focusNode: _addFocus,
+                enabled: !atLimit,
+                style: const TextStyle(fontSize: 13),
+                decoration: InputDecoration(
+                  isDense: true,
+                  prefixIcon: Icon(
+                    Icons.add_link,
+                    size: 18,
+                    color: detected == null
+                        ? p.accent
+                        : _platformBadgeColor(detected, p),
+                  ),
+                  hintText: atLimit
+                      ? '同時接続は最大 $_maxSimultaneousStreams 配信までです'
+                      : '配信先を追加（リンクを貼り付けて Enter）',
+                  helperText: !hasText
+                      ? null
+                      : detected == null
+                      ? '接続先を判別できません'
+                      : '追加先: ${platformDisplayName(detected)}',
+                  helperStyle: TextStyle(
+                    fontSize: 11,
+                    color: detected == null ? p.warning : p.textSecondary,
+                  ),
+                ),
+                onSubmitted: (_) => addStream(),
+              ),
+            ),
+            const SizedBox(width: 6),
+            FilledButton.icon(
+              onPressed: ctrl.isConnecting || atLimit || !hasText
+                  ? null
+                  : addStream,
+              icon: ctrl.isConnecting
+                  ? const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.add, size: 17),
+              label: const Text('追加'),
+            ),
+            if (hasText)
+              Tooltip(
+                message: '今の接続をすべて切断して、この配信だけに接続し直します',
+                child: TextButton(
+                  onPressed: ctrl.isConnecting ? null : switchTo,
+                  child: const Text('切り替え'),
+                ),
+              ),
+          ],
+        );
+      },
+    );
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(
+          spacing: 6,
+          runSpacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(right: 2),
+              child: Text(
+                '配信先 ${conns.length}/$_maxSimultaneousStreams',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: p.textSecondary,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+            for (final ac in conns)
+              InputChip(
+                visualDensity: VisualDensity.compact,
+                avatar: Container(
+                  width: 8,
+                  height: 8,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: ac.status == ConnectionStatus.reconnecting
+                        ? p.warning
+                        : _platformBadgeColor(ac.platform, p),
+                  ),
+                ),
+                tooltip: ac.isOtherChannel
+                    ? '自分のチャンネル以外の配信です。コメントの取得・表示のみ行い、エールボックス等の機能には反映しません'
+                    : '自分のチャンネルの配信',
+                backgroundColor:
+                    !ac.isOtherChannel && ctrl.hasOtherChannelConnection
+                    ? Color.alphaBlend(p.accent.withValues(alpha: 0.12), p.cardBg)
+                    : null,
+                label: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 300),
+                  child: Text(
+                    '[${_platformShortLabel(ac.platform)}] ${ac.streamTitle.isNotEmpty ? ac.streamTitle : ac.streamId}'
+                    '${ac.isOtherChannel ? ' · 取得のみ' : ''}',
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 11.5),
+                  ),
+                ),
+                deleteButtonTooltipMessage: 'この配信だけ切断',
+                onDeleted: () => ctrl.disconnectStreamById(ac.connectionId),
+              ),
+            addField,
+          ],
+        ),
+        if (_addFocus.hasFocus && !atLimit) _buildQuickConnectChips(ctrl, p),
+      ],
+    );
+  }
+
+  /// 頻度の低い操作（接続履歴・デモ配信）をまとめた「⋯」メニュー
+  Widget _buildConnectionMoreMenu(StosupController ctrl) {
+    return PopupMenuButton<String>(
+      tooltip: 'その他の操作',
+      icon: const Icon(Icons.more_horiz),
+      onSelected: (v) {
+        switch (v) {
+          case 'history':
+            _openConnectionHistoryDialog(ctrl);
+          case 'demo':
+            ctrl.connectDemo(autoGenerate: true);
+        }
+      },
+      itemBuilder: (_) => [
+        PopupMenuItem(
+          value: 'history',
+          child: ListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            leading: const Icon(Icons.history, size: 18),
+            title: Text(
+              ctrl.connectionHistory.isEmpty
+                  ? '接続履歴・チャンネル自動検出'
+                  : '接続履歴・チャンネル自動検出 (${ctrl.connectionHistory.length})',
+            ),
+          ),
+        ),
+        PopupMenuItem(
+          value: 'demo',
+          enabled: !ctrl.isConnecting,
+          child: const ListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(Icons.science_outlined, size: 18),
+            title: Text('デモ配信で試す'),
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// 登録チャンネル・お気に入り履歴のクイック接続チップ（なければ何も表示しない）
+  Widget _buildQuickConnectChips(StosupController ctrl, StosupPalette p) {
+    final favorites = ctrl.connectionHistory
+        .where((h) => h.isFavorite)
+        .take(5)
+        .toList();
+    if (ctrl.savedChannels.isEmpty && favorites.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    final connected =
+        ctrl.connectionState.status == ConnectionStatus.connected ||
+        ctrl.connectionState.status == ConnectionStatus.reconnecting;
+    // 接続中はチップを押すと同時追加、未接続なら通常接続
+    void open(String input, ConnectionMode? mode) {
+      if (connected) {
+        final m = mode ?? ctrl.detectModeFor(input);
+        if (m == null) {
+          ctrl.addStreamConnectionAuto(input);
+        } else {
+          ctrl.addStreamConnection(input, m);
+        }
+        _addFocus.unfocus();
+        return;
+      }
+      _urlCtrl.text = input;
+      if (mode == null) {
+        ctrl.connectAuto(input);
+      } else {
+        ctrl.connectYouTube(input, mode);
+      }
+    }
+
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: Wrap(
+        spacing: 6,
+        runSpacing: 4,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Text(
+            connected ? 'クイック追加:' : 'クイック接続:',
+            style: TextStyle(
+              fontSize: 11.5,
+              color: p.textSecondary,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          for (final ch in ctrl.savedChannels)
+            ActionChip(
+              visualDensity: VisualDensity.compact,
+              avatar: Icon(Icons.radar, size: 14, color: p.accent),
+              label: Text(ch.label, style: const TextStyle(fontSize: 11.5)),
+              onPressed: ctrl.isConnecting
+                  ? null
+                  : () => open(ch.channelInput, null),
+            ),
+          for (final fav in favorites)
+            ActionChip(
+              visualDensity: VisualDensity.compact,
+              avatar: Icon(Icons.star, size: 14, color: p.warning),
+              label: Text(
+                fav.streamTitle.isNotEmpty ? fav.streamTitle : fav.streamId,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 11.5),
+              ),
+              onPressed: ctrl.isConnecting
+                  ? null
+                  : () => open(fav.streamId, fav.mode),
+            ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
@@ -307,91 +666,50 @@ class _CommentsScreenState extends State<CommentsScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  SizedBox(
-                    width: 340,
-                    child: TextField(
-                      controller: _urlCtrl,
-                      decoration: InputDecoration(
-                        prefixIcon:
-                            Icon(Icons.live_tv, color: p.danger, size: 19),
-                        labelText: 'YouTube 配信URL / 動画ID / @ハンドル',
-                        hintText: '例: @channel や youtube.com/watch?v=...',
-                      ),
-                      onSubmitted: (_) {
-                        if (!ctrl.isConnecting &&
-                            _urlCtrl.text.trim().isNotEmpty) {
-                          ctrl.connectYouTube(
-                              _urlCtrl.text.trim(), _selectedMode);
-                        }
-                      },
+              if (connected) ...[
+                // 接続中: 状態・配信名・主要操作を 1 行に集約し、その下に配信先一覧＋追加欄を常設
+                Row(
+                  children: [
+                    _StatusChip(
+                      state: conn,
+                      activeCount: ctrl.activeConnections.length,
                     ),
-                  ),
-                  DropdownButtonHideUnderline(
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10),
-                      decoration: BoxDecoration(
-                        color: p.inputBg,
-                        borderRadius: BorderRadius.circular(6),
-                        border: Border.all(color: p.border),
-                      ),
-                      child: DropdownButton<ConnectionMode>(
-                        value: _selectedMode,
-                        dropdownColor: p.cardBg,
-                        style: TextStyle(color: p.textPrimary, fontSize: 13),
-                        items: const [
-                          DropdownMenuItem(
-                            value: ConnectionMode.youTubeInnerTube,
-                            child: Text('InnerTube（クォータ消費なし）'),
-                          ),
-                          DropdownMenuItem(
-                            value: ConnectionMode.youTubeDataApi,
-                            child: Text('YouTube Data API v3（公式）'),
-                          ),
-                        ],
-                        onChanged: (v) {
-                          if (v != null) setState(() => _selectedMode = v);
-                        },
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        ctrl.activeConnections.length >= 2
+                            ? '${ctrl.activeConnections.length} 配信のチャットをリアルタイム統合収集中'
+                            : conn.streamTitle,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontWeight: FontWeight.w600,
+                          color: p.textPrimary,
+                        ),
                       ),
                     ),
-                  ),
-                  FilledButton.icon(
-                    onPressed: ctrl.isConnecting
-                        ? null
-                        : () => ctrl.connectYouTube(
-                              _urlCtrl.text.trim(),
-                              _selectedMode,
-                            ),
-                    icon: ctrl.isConnecting
-                        ? const SizedBox(
-                            width: 15,
-                            height: 15,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.play_arrow, size: 18),
-                    label: const Text('接続'),
-                  ),
-                  OutlinedButton.icon(
-                    onPressed: () => _openConnectionHistoryDialog(ctrl),
-                    icon: const Icon(Icons.history, size: 16),
-                    label: Text(
-                      ctrl.connectionHistory.isEmpty
-                          ? '履歴・自動検出'
-                          : '履歴 (${ctrl.connectionHistory.length})',
+                    const SizedBox(width: 8),
+                    Tooltip(
+                      message: conn.canPostChat
+                          ? 'このアプリから配信チャットへ投稿できます'
+                          : 'チャット投稿には OAuth 連携が必要です',
+                      child: Chip(
+                        visualDensity: VisualDensity.compact,
+                        avatar: Icon(
+                          conn.canPostChat
+                              ? Icons.check_circle_outline
+                              : Icons.info_outline,
+                          size: 15,
+                          color: conn.canPostChat ? p.success : p.warning,
+                        ),
+                        label: Text(
+                          conn.canPostChat ? '投稿可' : '投稿不可',
+                          style: const TextStyle(fontSize: 12),
+                        ),
+                      ),
                     ),
-                  ),
-                  OutlinedButton.icon(
-                    onPressed: ctrl.isConnecting
-                        ? null
-                        : () => ctrl.connectDemo(autoGenerate: true),
-                    icon: const Icon(Icons.science_outlined, size: 17),
-                    label: const Text('デモ配信'),
-                  ),
-                  if (connected)
+                    const SizedBox(width: 8),
+                    _buildConnectionMoreMenu(ctrl),
+                    const SizedBox(width: 4),
                     OutlinedButton.icon(
                       style: OutlinedButton.styleFrom(
                         foregroundColor: p.danger,
@@ -399,104 +717,38 @@ class _CommentsScreenState extends State<CommentsScreen> {
                       ),
                       onPressed: ctrl.disconnect,
                       icon: const Icon(Icons.stop, size: 17),
-                      label: const Text('切断'),
+                      label: Text(
+                        ctrl.activeConnections.length >= 2 ? '全切断' : '切断',
+                      ),
                     ),
-                ],
-              ),
-              if (ctrl.savedChannels.isNotEmpty ||
-                  ctrl.connectionHistory.any((h) => h.isFavorite)) ...[
-                const SizedBox(height: 6),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 4,
-                  crossAxisAlignment: WrapCrossAlignment.center,
+                  ],
+                ),
+                const SizedBox(height: 10),
+                _buildDestinationStrip(ctrl, p),
+              ] else ...[
+                // 未接続: リンク入力と「接続」だけを前面に
+                _buildLinkInputRow(ctrl, p),
+                _buildQuickConnectChips(ctrl, p),
+                const SizedBox(height: 8),
+                Row(
                   children: [
-                    Text(
-                      'クイック接続:',
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        color: p.textSecondary,
-                        fontWeight: FontWeight.w600,
-                      ),
+                    _StatusChip(
+                      state: conn,
+                      activeCount: ctrl.activeConnections.length,
                     ),
-                    ...ctrl.savedChannels.map(
-                      (ch) => ActionChip(
-                        visualDensity: VisualDensity.compact,
-                        avatar: Icon(Icons.radar, size: 14, color: p.accent),
-                        label: Text(ch.label, style: const TextStyle(fontSize: 11.5)),
-                        onPressed: ctrl.isConnecting
-                            ? null
-                            : () {
-                                _urlCtrl.text = ch.channelInput;
-                                ctrl.connectYouTube(
-                                    ch.channelInput, _selectedMode);
-                              },
-                      ),
-                    ),
-                    ...ctrl.connectionHistory
-                        .where((h) => h.isFavorite)
-                        .take(5)
-                        .map(
-                          (fav) => ActionChip(
-                            visualDensity: VisualDensity.compact,
-                            avatar: Icon(Icons.star, size: 14, color: p.warning),
-                            label: Text(
-                              fav.streamTitle.isNotEmpty
-                                  ? fav.streamTitle
-                                  : fav.streamId,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(fontSize: 11.5),
-                            ),
-                            onPressed: ctrl.isConnecting
-                                ? null
-                                : () {
-                                    _urlCtrl.text = fav.streamId;
-                                    ctrl.connectYouTube(fav.streamId, fav.mode);
-                                  },
-                          ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        '配信ページのリンクを貼り付けて「接続」を押してください。動作だけ試すときは「⋯」メニューのデモ配信を使えます。',
+                        style: TextStyle(
+                          color: p.textSecondary,
+                          fontSize: 12.5,
                         ),
+                      ),
+                    ),
                   ],
                 ),
               ],
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  _StatusChip(state: conn),
-                  const SizedBox(width: 10),
-                  if (conn.streamTitle.isNotEmpty)
-                    Expanded(
-                      child: Text(
-                        conn.streamTitle,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                            fontWeight: FontWeight.w600, color: p.textPrimary),
-                      ),
-                    )
-                  else
-                    Expanded(
-                      child: Text(
-                        '未接続です。YouTube URL を入力するか「デモ配信」で動作を確認できます。',
-                        style: TextStyle(color: p.textSecondary, fontSize: 12.5),
-                      ),
-                    ),
-                  if (connected)
-                    Chip(
-                      visualDensity: VisualDensity.compact,
-                      avatar: Icon(
-                        conn.canPostChat
-                            ? Icons.check_circle_outline
-                            : Icons.info_outline,
-                        size: 15,
-                        color: conn.canPostChat ? p.success : p.warning,
-                      ),
-                      label: Text(
-                        conn.canPostChat
-                            ? 'チャット投稿: 可能'
-                            : 'チャット投稿: OAuth未連携',
-                      ),
-                    ),
-                ],
-              ),
             ],
           ),
         ),
@@ -650,6 +902,10 @@ class _CommentsScreenState extends State<CommentsScreen> {
                             ],
                           ),
                           const SizedBox(height: 8),
+                          if (ctrl.hasOtherChannelConnection) ...[
+                            _OwnChannelLegend(palette: p),
+                            const SizedBox(height: 8),
+                          ],
                           // 検索 & フィルタバー
                           Row(
                             children: [
@@ -683,12 +939,60 @@ class _CommentsScreenState extends State<CommentsScreen> {
                                   child: Row(
                                     children: [
                                       _buildFilterChip(_CommentFilter.all, 'すべて'),
+                                      _buildFilterChip(_CommentFilter.unread, '未読のみ'),
                                       _buildFilterChip(_CommentFilter.firstTime, '初見'),
                                       _buildFilterChip(_CommentFilter.member, 'メンバー'),
                                       _buildFilterChip(_CommentFilter.monetization, 'エール'),
                                       _buildFilterChip(_CommentFilter.highlighted, 'ハイライト'),
                                       _buildFilterChip(_CommentFilter.question, '質問(?)'),
                                       _buildFilterChip(_CommentFilter.ngFlagged, 'NG該当'),
+                                      const SizedBox(width: 6),
+                                      _buildPlatformFilterChip(null, '全サイト'),
+                                      _buildPlatformFilterChip(
+                                          PlatformKind.youTube, 'YT'),
+                                      _buildPlatformFilterChip(
+                                          PlatformKind.twitch, 'TW'),
+                                      _buildPlatformFilterChip(
+                                          PlatformKind.niconico, 'ニコ生'),
+                                      _buildPlatformFilterChip(
+                                          PlatformKind.twitCasting, 'キャス'),
+                                      const SizedBox(width: 8),
+                                      OutlinedButton.icon(
+                                        onPressed: filteredComments.isEmpty
+                                            ? null
+                                            : () => ctrl.markCommentsRead(
+                                                  filteredComments
+                                                      .map((c) => c.id)
+                                                      .toList(),
+                                                ),
+                                        icon: const Icon(Icons.done_all, size: 14),
+                                        label: const Text('表示中を既読'),
+                                        style: OutlinedButton.styleFrom(
+                                          visualDensity: VisualDensity.compact,
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 10,
+                                            vertical: 6,
+                                          ),
+                                          textStyle: const TextStyle(fontSize: 12),
+                                        ),
+                                      ),
+                                      if (ctrl.readCommentIds.isNotEmpty) ...[
+                                        const SizedBox(width: 6),
+                                        TextButton(
+                                          onPressed: ctrl.clearReadComments,
+                                          style: TextButton.styleFrom(
+                                            visualDensity: VisualDensity.compact,
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 8,
+                                              vertical: 6,
+                                            ),
+                                            textStyle: const TextStyle(fontSize: 12),
+                                          ),
+                                          child: Text(
+                                            '既読クリア (${ctrl.readCommentIds.length})',
+                                          ),
+                                        ),
+                                      ],
                                     ],
                                   ),
                                 ),
@@ -820,9 +1124,14 @@ class _CommentsScreenState extends State<CommentsScreen> {
                                         pickupEnabled:
                                             ctrl.featureFlags.pickupEnabled,
                                         isPicked: isPicked,
+                                        isRead: ctrl.isCommentRead(c.id),
                                         fontScale: ctrl
                                             .uiPreferences.commentFontScale,
+                                        ownChannelTint:
+                                            ctrl.hasOtherChannelConnection,
                                         timeLabel: _formatTime(c.timestampMs),
+                                        onReadToggle: () =>
+                                            ctrl.toggleCommentRead(c.id),
                                         onPickToggle: () =>
                                             ctrl.togglePickComment(c),
                                         onMemoTap: () => _editUserMemo(c),
@@ -1119,7 +1428,9 @@ class _CommentsScreenState extends State<CommentsScreen> {
 
   List<CommentItem> _applyFilter(List<CommentItem> source) {
     // デフォルト（フィルタなし・検索語なし）は毎ビルドの 400 件コピーを回避してゼロコピー返却
-    if (_filter == _CommentFilter.all && _searchQuery.isEmpty) {
+    if (_filter == _CommentFilter.all &&
+        _platformFilter == null &&
+        _searchQuery.isEmpty) {
       return source;
     }
     final rev = widget.controller.topicRevision(StosupTopic.comments);
@@ -1129,10 +1440,14 @@ class _CommentsScreenState extends State<CommentsScreen> {
         _cachedSourceLen == source.length &&
         _cachedSourceLastId == lastId &&
         _cachedFilterMode == _filter &&
+        _cachedPlatformFilter == _platformFilter &&
         _cachedFilterQuery == _searchQuery) {
       return _cachedFilteredComments;
     }
     final result = source.where((c) {
+      if (_platformFilter != null && c.platform != _platformFilter) {
+        return false;
+      }
       if (_searchQuery.isNotEmpty) {
         final hit = c.message.toLowerCase().contains(_searchQuery) ||
             c.userName.toLowerCase().contains(_searchQuery) ||
@@ -1142,6 +1457,8 @@ class _CommentsScreenState extends State<CommentsScreen> {
       switch (_filter) {
         case _CommentFilter.all:
           return true;
+        case _CommentFilter.unread:
+          return !widget.controller.isCommentRead(c.id);
         case _CommentFilter.firstTime:
           return c.isFirstTime;
         case _CommentFilter.member:
@@ -1163,9 +1480,23 @@ class _CommentsScreenState extends State<CommentsScreen> {
     _cachedSourceLen = source.length;
     _cachedSourceLastId = lastId;
     _cachedFilterMode = _filter;
+    _cachedPlatformFilter = _platformFilter;
     _cachedFilterQuery = _searchQuery;
     _cachedFilteredComments = result;
     return result;
+  }
+
+  Widget _buildPlatformFilterChip(PlatformKind? target, String label) {
+    final selected = _platformFilter == target;
+    return Padding(
+      padding: const EdgeInsets.only(right: 5),
+      child: ChoiceChip(
+        label: Text(label, style: const TextStyle(fontSize: 11.5)),
+        selected: selected,
+        visualDensity: VisualDensity.compact,
+        onSelected: (_) => setState(() => _platformFilter = target),
+      ),
+    );
   }
 
   Widget _buildFilterChip(_CommentFilter target, String label) {
@@ -1188,8 +1519,11 @@ class _CommentsScreenState extends State<CommentsScreen> {
         controller: ctrl,
         onSelectUrl: (url, mode) {
           _urlCtrl.text = url;
-          setState(() => _selectedMode = mode);
-          ctrl.connectYouTube(url, mode);
+          if (mode == null) {
+            ctrl.connectAuto(url);
+          } else {
+            ctrl.connectYouTube(url, mode);
+          }
         },
       ),
     );
@@ -1212,30 +1546,53 @@ class _CommentsScreenState extends State<CommentsScreen> {
 }
 
 class _StatusChip extends StatelessWidget {
-  const _StatusChip({required this.state});
+  const _StatusChip({required this.state, this.activeCount = 0});
   final ConnectionStateDto state;
+  final int activeCount;
 
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
     late Color color;
     late String label;
-    switch (state.status) {
-      case ConnectionStatus.connected:
-        color = p.success;
-        label = state.platform == PlatformKind.demo ? 'デモ配信中' : 'YouTube 接続中';
-      case ConnectionStatus.connecting:
-        color = p.warning;
-        label = '接続中...';
-      case ConnectionStatus.reconnecting:
-        color = p.warning;
-        label = '自動再接続中 (${state.reconnectAttempt}/10)';
-      case ConnectionStatus.error:
-        color = p.danger;
-        label = '接続エラー';
-      case ConnectionStatus.disconnected:
-        color = p.textMuted;
-        label = '未接続';
+    if (activeCount >= 2 &&
+        (state.status == ConnectionStatus.connected ||
+            state.status == ConnectionStatus.reconnecting)) {
+      color = p.accent;
+      label = 'マルチ接続中 ($activeCount枠)';
+    } else {
+      switch (state.status) {
+        case ConnectionStatus.connected:
+          switch (state.platform) {
+            case PlatformKind.twitch:
+              color = const Color(0xFF9146FF);
+              label = 'Twitch 接続中';
+            case PlatformKind.niconico:
+              color = const Color(0xFF60A5FA);
+              label = 'ニコ生 接続中';
+            case PlatformKind.twitCasting:
+              color = const Color(0xFF0EA5E9);
+              label = 'ツイキャス 接続中';
+            case PlatformKind.demo:
+              color = p.success;
+              label = 'デモ配信中';
+            case PlatformKind.youTube:
+              color = p.success;
+              label = 'YouTube 接続中';
+          }
+        case ConnectionStatus.connecting:
+          color = p.warning;
+          label = '接続中...';
+        case ConnectionStatus.reconnecting:
+          color = p.warning;
+          label = '自動再接続中 (${state.reconnectAttempt}/10)';
+        case ConnectionStatus.error:
+          color = p.danger;
+          label = '接続エラー';
+        case ConnectionStatus.disconnected:
+          color = p.textMuted;
+          label = '未接続';
+      }
     }
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
@@ -1267,30 +1624,83 @@ class _StatusChip extends StatelessWidget {
   }
 }
 
+/// 他チャンネルの配信を同時に表示しているときの色分けの凡例
+class _OwnChannelLegend extends StatelessWidget {
+  const _OwnChannelLegend({required this.palette});
+
+  final StosupPalette palette;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = palette;
+    final style = TextStyle(fontSize: 11.5, color: p.textSecondary);
+    return Wrap(
+      spacing: 14,
+      runSpacing: 4,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: [
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 14,
+              height: 14,
+              decoration: BoxDecoration(
+                color: Color.alphaBlend(
+                    p.accent.withValues(alpha: 0.12), p.cardBg),
+                border: Border.all(color: p.border),
+                borderRadius: BorderRadius.circular(3),
+              ),
+            ),
+            const SizedBox(width: 6),
+            Text('色付き = 自分のチャンネルのコメント', style: style),
+          ],
+        ),
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.visibility_outlined, size: 14, color: p.textMuted),
+            const SizedBox(width: 6),
+            Text('= 他チャンネルの配信（表示のみ）', style: style),
+          ],
+        ),
+      ],
+    );
+  }
+}
+
 class _CommentBubbleCard extends StatelessWidget {
   const _CommentBubbleCard({
     required this.comment,
     required this.showMemo,
     required this.pickupEnabled,
     required this.isPicked,
+    required this.isRead,
     required this.timeLabel,
+    required this.onReadToggle,
     required this.onPickToggle,
     required this.onMemoTap,
     required this.onBanTap,
     required this.onUnbanTap,
     this.fontScale = 'md',
+    this.ownChannelTint = false,
   });
 
   final CommentItem comment;
   final bool showMemo;
   final bool pickupEnabled;
   final bool isPicked;
+  final bool isRead;
   final String fontScale;
   final String timeLabel;
+  final VoidCallback onReadToggle;
   final VoidCallback onPickToggle;
   final VoidCallback onMemoTap;
   final VoidCallback onBanTap;
   final VoidCallback onUnbanTap;
+
+  /// 他チャンネルの配信も同時に表示しているとき、自分のチャンネルのコメントに薄い背景色を付ける
+  final bool ownChannelTint;
 
   @override
   Widget build(BuildContext context) {
@@ -1321,11 +1731,15 @@ class _CommentBubbleCard extends StatelessWidget {
         ? AppTheme.parseCssHex(comment.eventAccentColor, fallback: p.warning)
         : null;
     final isHighlighted = comment.bubbleBgColor != null;
+    final isOther = comment.fromOtherChannel;
+    final showOwnTint = ownChannelTint && !isOther;
     final bg = isHighlighted
         ? AppTheme.parseCssHex(comment.bubbleBgColor, fallback: p.cardBg)
         : (eventAccent != null
             ? eventAccent.withValues(alpha: 0.14)
-            : p.cardBg);
+            : (showOwnTint
+                ? Color.alphaBlend(p.accent.withValues(alpha: 0.12), p.cardBg)
+                : p.cardBg));
     final fg = comment.bubbleTextColor != null
         ? AppTheme.parseCssHex(comment.bubbleTextColor, fallback: p.textPrimary)
         : p.textPrimary;
@@ -1338,7 +1752,7 @@ class _CommentBubbleCard extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: Opacity(
-        opacity: comment.isBanned ? 0.45 : 1.0,
+        opacity: comment.isBanned ? 0.45 : (isRead ? 0.62 : 1.0),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -1350,6 +1764,7 @@ class _CommentBubbleCard extends StatelessWidget {
             const SizedBox(width: 10),
             Expanded(
               child: Container(
+                key: showOwnTint ? ValueKey('own_channel_tint_${comment.id}') : null,
                 padding:
                     const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                 decoration: BoxDecoration(
@@ -1377,6 +1792,13 @@ class _CommentBubbleCard extends StatelessWidget {
                             runSpacing: 4,
                             crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
+                              if (comment.platform != PlatformKind.demo)
+                                _PlatformFavicon(
+                                  key: ValueKey(
+                                      'platform_favicon_${comment.id}'),
+                                  platform: comment.platform,
+                                  size: 14,
+                                ),
                               Text(
                                 comment.userName,
                                 style: TextStyle(
@@ -1385,6 +1807,12 @@ class _CommentBubbleCard extends StatelessWidget {
                                   fontSize: nameFontSize,
                                 ),
                               ),
+                              if (comment.platform != PlatformKind.demo)
+                                _MiniBadge(
+                                  _platformShortLabel(comment.platform),
+                                  _platformBadgeColor(comment.platform, p),
+                                  Colors.white,
+                                ),
                               if (showMemo && comment.userMemo.isNotEmpty)
                                 InkWell(
                                   onTap: onMemoTap,
@@ -1449,7 +1877,43 @@ class _CommentBubbleCard extends StatelessWidget {
                             fontSize: 11,
                           ),
                         ),
-                        if (pickupEnabled) ...[
+                        if (isRead) ...[
+                          const SizedBox(width: 4),
+                          _MiniBadge('読了', p.success, Colors.white),
+                        ],
+                        const SizedBox(width: 2),
+                        IconButton(
+                          tooltip: isRead ? '未読に戻す' : '読了（既読）マークを付ける',
+                          visualDensity: VisualDensity.compact,
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(
+                            minWidth: 26,
+                            minHeight: 26,
+                          ),
+                          onPressed: onReadToggle,
+                          icon: Icon(
+                            isRead
+                                ? Icons.check_circle
+                                : Icons.check_circle_outline,
+                            size: 15,
+                            color: isRead
+                                ? p.success
+                                : fg.withValues(alpha: 0.58),
+                          ),
+                        ),
+                        if (isOther) ...[
+                          const SizedBox(width: 4),
+                          Tooltip(
+                            message: '自分のチャンネル以外の配信のコメント（表示のみ・各機能には反映しません）',
+                            child: Icon(
+                              Icons.visibility_outlined,
+                              key: ValueKey('other_channel_mark_${comment.id}'),
+                              size: 15,
+                              color: fg.withValues(alpha: 0.5),
+                            ),
+                          ),
+                        ],
+                        if (pickupEnabled && !isOther) ...[
                           const SizedBox(width: 2),
                           IconButton(
                             tooltip: isPicked
@@ -1473,7 +1937,8 @@ class _CommentBubbleCard extends StatelessWidget {
                             ),
                           ),
                         ],
-                        const SizedBox(width: 2),
+                        if (!isOther) const SizedBox(width: 2),
+                        if (!isOther)
                         PopupMenuButton<String>(
                           icon: Icon(Icons.more_vert,
                               size: 15, color: fg.withValues(alpha: 0.65)),
@@ -1769,7 +2234,8 @@ class _ConnectionHistoryDialog extends StatefulWidget {
   });
 
   final StosupController controller;
-  final void Function(String url, ConnectionMode mode) onSelectUrl;
+  /// mode が null の場合はリンクから接続先を自動判別する
+  final void Function(String url, ConnectionMode? mode) onSelectUrl;
 
   @override
   State<_ConnectionHistoryDialog> createState() =>
@@ -1886,10 +2352,7 @@ class _ConnectionHistoryDialogState extends State<_ConnectionHistoryDialog> {
                             label: Text('${ch.label} (${ch.channelInput})'),
                             onPressed: () {
                               Navigator.pop(context);
-                              widget.onSelectUrl(
-                                ch.channelInput,
-                                ConnectionMode.youTubeInnerTube,
-                              );
+                              widget.onSelectUrl(ch.channelInput, null);
                             },
                             onDeleted: () => ctrl.deleteSavedChannel(ch.id),
                           ),
@@ -1935,7 +2398,15 @@ class _ConnectionHistoryDialogState extends State<_ConnectionHistoryDialog> {
                                 overflow: TextOverflow.ellipsis,
                               ),
                               subtitle: Text(
-                                '${h.streamId} • ${h.mode == ConnectionMode.youTubeDataApi ? "Data API" : "InnerTube"}',
+                                '${h.streamId} • ${switch (h.mode) {
+                                  ConnectionMode.youTubeDataApi => "YouTube Data API",
+                                  ConnectionMode.twitchIrc => "Twitch IRC",
+                                  ConnectionMode.niconicoLive => "ニコニコ生放送",
+                                  ConnectionMode.twitCastingPublic => "ツイキャス (公開)",
+                                  ConnectionMode.twitCastingApi => "ツイキャス API v2",
+                                  ConnectionMode.demo => "Demo",
+                                  ConnectionMode.youTubeInnerTube => "YouTube InnerTube",
+                                }}',
                                 style: TextStyle(
                                     fontSize: 11.5, color: p.textSecondary),
                               ),
@@ -1948,6 +2419,15 @@ class _ConnectionHistoryDialogState extends State<_ConnectionHistoryDialog> {
                                       widget.onSelectUrl(h.streamId, h.mode);
                                     },
                                     child: const Text('接続'),
+                                  ),
+                                  const SizedBox(width: 4),
+                                  OutlinedButton(
+                                    onPressed: () {
+                                      Navigator.pop(context);
+                                      ctrl.addStreamConnection(
+                                          h.streamId, h.mode);
+                                    },
+                                    child: const Text('同時追加'),
                                   ),
                                   IconButton(
                                     icon: Icon(Icons.delete_outline,
@@ -2185,5 +2665,120 @@ class _NgWordManagerDialogState extends State<_NgWordManagerDialog> {
             ),
           ],
         );
+  }
+}
+
+String _platformShortLabel(PlatformKind platform) {
+  switch (platform) {
+    case PlatformKind.youTube:
+      return 'YT';
+    case PlatformKind.twitch:
+      return 'TW';
+    case PlatformKind.niconico:
+      return 'ニコ生';
+    case PlatformKind.twitCasting:
+      return 'キャス';
+    case PlatformKind.demo:
+      return 'DEMO';
+  }
+}
+
+Color _platformBadgeColor(PlatformKind platform, StosupPalette p) {
+  switch (platform) {
+    case PlatformKind.youTube:
+      return const Color(0xFFDC2626);
+    case PlatformKind.twitch:
+      return const Color(0xFF9146FF);
+    case PlatformKind.niconico:
+      return const Color(0xFF2563EB);
+    case PlatformKind.twitCasting:
+      return const Color(0xFF0284C7);
+    case PlatformKind.demo:
+      return p.textMuted;
+  }
+}
+
+String? _platformFaviconUrl(PlatformKind platform) {
+  switch (platform) {
+    case PlatformKind.youTube:
+      return 'https://www.google.com/s2/favicons?domain=youtube.com&sz=32';
+    case PlatformKind.twitch:
+      return 'https://www.google.com/s2/favicons?domain=twitch.tv&sz=32';
+    case PlatformKind.niconico:
+      return 'https://www.google.com/s2/favicons?domain=live.nicovideo.jp&sz=32';
+    case PlatformKind.twitCasting:
+      return 'https://www.google.com/s2/favicons?domain=twitcasting.tv&sz=32';
+    case PlatformKind.demo:
+      return null;
+  }
+}
+
+IconData _platformFallbackIcon(PlatformKind platform) {
+  switch (platform) {
+    case PlatformKind.youTube:
+      return Icons.play_arrow;
+    case PlatformKind.twitch:
+      return Icons.videocam;
+    case PlatformKind.niconico:
+      return Icons.tv;
+    case PlatformKind.twitCasting:
+      return Icons.podcasts;
+    case PlatformKind.demo:
+      return Icons.science;
+  }
+}
+
+/// 配信サイトの 1:1 ファビコン表示ウィジェット（オフライン時は同サイズ1:1フォールバック描画）
+class _PlatformFavicon extends StatelessWidget {
+  const _PlatformFavicon({
+    super.key,
+    required this.platform,
+    this.size = 14,
+  });
+
+  final PlatformKind platform;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final url = _platformFaviconUrl(platform);
+    final bg = _platformBadgeColor(platform, p);
+
+    Widget fallback() => Container(
+          width: size,
+          height: size,
+          decoration: BoxDecoration(
+            color: bg,
+            borderRadius: BorderRadius.circular(3),
+          ),
+          alignment: Alignment.center,
+          child: Icon(
+            _platformFallbackIcon(platform),
+            size: size * 0.72,
+            color: Colors.white,
+          ),
+        );
+
+    return SizedBox(
+      width: size,
+      height: size,
+      child: AspectRatio(
+        aspectRatio: 1,
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(3),
+          child: url == null
+              ? fallback()
+              : Image.network(
+                  url,
+                  width: size,
+                  height: size,
+                  fit: BoxFit.contain,
+                  filterQuality: FilterQuality.medium,
+                  errorBuilder: (_, _, _) => fallback(),
+                ),
+        ),
+      ),
+    );
   }
 }

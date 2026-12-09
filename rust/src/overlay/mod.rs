@@ -24,11 +24,12 @@ use tokio::sync::{broadcast, watch, RwLock, Semaphore};
 use crate::diagnostics::DiagLogBuffer;
 use crate::media::{content_type_for_file_name, is_safe_stored_file_name};
 use crate::models::{
-    CommentItem, FirstTimeCounterConfig, FirstTimeCounterState, FirstTimeUser, InstalledMod,
-    LotteryResult, LotteryWinner, MatchMode, MediaReactionConfig, MediaTriggerEvent, MessageRun,
-    MessageRunKind, MonetizationEventKind, MonetizationItem, OverlayClientStats, OverlayConfig,
-    PickedCommentState, PlatformKind, PollState, QueueConfig, QueueEntry, QueueEntryStatus,
-    QueueState, RemoteAccessConfig, WordCounterConfig,
+    CommentItem, CreditsRollState, FirstTimeCounterConfig, FirstTimeCounterState, FirstTimeUser,
+    InstalledMod, LotteryResult, LotteryWinner, MatchMode, MediaReactionConfig, MediaTriggerEvent,
+    MessageRun, MessageRunKind, MonetizationEventKind, MonetizationItem, OnAirTickerConfig,
+    OverlayClientStats, OverlayConfig, PickedCommentState, PlatformKind, PollState, QueueConfig,
+    QueueEntry, QueueEntryStatus, QueueState, RemoteAccessConfig, SetlistState, StageArcadeState,
+    StageTimerState, WordCounterConfig,
 };
 use crate::mods::{content_type_for_mod_asset, resolve_mod_asset_path};
 use crate::platform::demo;
@@ -42,6 +43,11 @@ const POLL_HTML: &str = include_str!("poll.html");
 const PICKUP_HTML: &str = include_str!("pickup.html");
 const QUEUE_HTML: &str = include_str!("queue.html");
 const MEDIA_HTML: &str = include_str!("media.html");
+const TICKER_HTML: &str = include_str!("ticker.html");
+const TIMER_HTML: &str = include_str!("timer.html");
+const CREDITS_HTML: &str = include_str!("credits.html");
+const SETLIST_HTML: &str = include_str!("setlist.html");
+const ARCADE_HTML: &str = include_str!("arcade.html");
 const OVERLAY_COMMON_JS: &str = include_str!("stosup_overlay.js");
 const OVERLAY_MOD_SDK_JS: &str = include_str!("stosup_mod_sdk.js");
 const APP_ICON_ICO: &[u8] = include_bytes!("../../../windows/runner/resources/app_icon.ico");
@@ -60,10 +66,15 @@ pub enum OverlayChannel {
     Lottery = 7,
     Counter = 8,
     FirstTime = 9,
+    Ticker = 10,
+    Timer = 11,
+    Credits = 12,
+    Setlist = 13,
+    Arcade = 14,
 }
 
 impl OverlayChannel {
-    pub const COUNT: usize = 10;
+    pub const COUNT: usize = 15;
 
     #[inline]
     pub fn index(self) -> usize {
@@ -82,6 +93,11 @@ impl OverlayChannel {
             "lottery" => Some(Self::Lottery),
             "counter" => Some(Self::Counter),
             "first_time" => Some(Self::FirstTime),
+            "ticker" => Some(Self::Ticker),
+            "timer" => Some(Self::Timer),
+            "credits" => Some(Self::Credits),
+            "setlist" => Some(Self::Setlist),
+            "arcade" => Some(Self::Arcade),
             _ => None,
         }
     }
@@ -116,6 +132,11 @@ pub struct OverlaySnapshotPayload {
     pub media_enabled: bool,
     pub mods: Vec<InstalledMod>,
     pub mods_revision: u64,
+    pub on_air_ticker: OnAirTickerConfig,
+    pub stage_timer: StageTimerState,
+    pub credits_roll: CreditsRollState,
+    pub setlist: SetlistState,
+    pub stage_arcade: StageArcadeState,
 }
 
 /// オーバーレイ画面へ WebSocket で送信するメッセージ
@@ -169,6 +190,21 @@ pub enum OverlayMessage {
         mods: Vec<InstalledMod>,
         revision: u64,
     },
+    OnAirTicker {
+        ticker: OnAirTickerConfig,
+    },
+    StageTimer {
+        timer: StageTimerState,
+    },
+    CreditsRoll {
+        credits: CreditsRollState,
+    },
+    Setlist {
+        setlist: SetlistState,
+    },
+    StageArcade {
+        arcade: StageArcadeState,
+    },
 }
 
 impl OverlayMessage {
@@ -190,6 +226,11 @@ impl OverlayMessage {
             OverlayMessage::MediaTrigger { .. }
             | OverlayMessage::MediaConfig { .. }
             | OverlayMessage::ClearMedia => OverlayChannel::Media,
+            OverlayMessage::OnAirTicker { .. } => OverlayChannel::Ticker,
+            OverlayMessage::StageTimer { .. } => OverlayChannel::Timer,
+            OverlayMessage::CreditsRoll { .. } => OverlayChannel::Credits,
+            OverlayMessage::Setlist { .. } => OverlayChannel::Setlist,
+            OverlayMessage::StageArcade { .. } => OverlayChannel::Arcade,
         }
     }
 }
@@ -216,6 +257,7 @@ impl PreviewOverlayStore {
         let stamp_ok = "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 48 48'><rect width='48' height='48' rx='10' fill='%23eab308'/><text x='50%25' y='55%25' dominant-baseline='middle' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold' font-size='20'>★</text></svg>".to_string();
 
         let sample_c1 = CommentItem {
+            from_other_channel: false,
             id: "preview-init-c1".to_string(),
             session_id: "preview".to_string(),
             platform: PlatformKind::Demo,
@@ -242,6 +284,7 @@ impl PreviewOverlayStore {
             event_accent_color: None,
         };
         let sample_c2 = CommentItem {
+            from_other_channel: false,
             id: "preview-init-c2".to_string(),
             session_id: "preview".to_string(),
             platform: PlatformKind::Demo,
@@ -405,6 +448,7 @@ impl PreviewOverlayStore {
 
         let sample_pickup = PickedCommentState {
             comment: Some(CommentItem {
+                from_other_channel: false,
                 id: "preview-init-pick".to_string(),
                 session_id: "preview".to_string(),
                 platform: PlatformKind::Demo,
@@ -637,6 +681,11 @@ pub struct OverlaySharedState {
     pub queue_enabled: RwLock<bool>,
     pub media_config: RwLock<MediaReactionConfig>,
     pub media_enabled: RwLock<bool>,
+    pub on_air_ticker: RwLock<OnAirTickerConfig>,
+    pub stage_timer: RwLock<StageTimerState>,
+    pub credits_roll: RwLock<CreditsRollState>,
+    pub setlist: RwLock<SetlistState>,
+    pub stage_arcade: RwLock<StageArcadeState>,
     pub obs_overlay_enabled: AtomicBool,
     obs_enabled_tx: watch::Sender<bool>,
     pub tx: broadcast::Sender<Arc<(OverlayChannel, String)>>,
@@ -707,6 +756,11 @@ impl OverlaySharedState {
             queue_enabled: RwLock::new(queue_enabled),
             media_config: RwLock::new(media_config),
             media_enabled: RwLock::new(media_enabled),
+            on_air_ticker: RwLock::new(OnAirTickerConfig::default()),
+            stage_timer: RwLock::new(StageTimerState::default()),
+            credits_roll: RwLock::new(CreditsRollState::default()),
+            setlist: RwLock::new(SetlistState::default()),
+            stage_arcade: RwLock::new(StageArcadeState::default()),
             obs_overlay_enabled: AtomicBool::new(true),
             obs_enabled_tx,
             tx,
@@ -759,6 +813,11 @@ impl OverlaySharedState {
             "lottery",
             "counter",
             "first_time",
+            "ticker",
+            "timer",
+            "credits",
+            "setlist",
+            "arcade",
         ];
         let mut prod = HashMap::new();
         let mut prev = HashMap::new();
@@ -997,6 +1056,31 @@ impl OverlaySharedState {
             media_enabled: include(OverlayChannel::Media),
             mods: self.enabled_mods_snapshot().await,
             mods_revision: self.mods_revision.load(Ordering::Acquire),
+            on_air_ticker: if include(OverlayChannel::Ticker) {
+                self.on_air_ticker.read().await.clone()
+            } else {
+                OnAirTickerConfig::default()
+            },
+            stage_timer: if include(OverlayChannel::Timer) {
+                self.stage_timer.read().await.clone()
+            } else {
+                StageTimerState::default()
+            },
+            credits_roll: if include(OverlayChannel::Credits) {
+                self.credits_roll.read().await.clone()
+            } else {
+                CreditsRollState::default()
+            },
+            setlist: if include(OverlayChannel::Setlist) {
+                self.setlist.read().await.clone()
+            } else {
+                SetlistState::default()
+            },
+            stage_arcade: if include(OverlayChannel::Arcade) {
+                self.stage_arcade.read().await.clone()
+            } else {
+                StageArcadeState::default()
+            },
         }))
     }
 
@@ -1088,6 +1172,31 @@ impl OverlaySharedState {
             },
             mods: self.enabled_mods_snapshot().await,
             mods_revision: self.mods_revision.load(Ordering::Acquire),
+            on_air_ticker: if include(OverlayChannel::Ticker) {
+                self.on_air_ticker.read().await.clone()
+            } else {
+                OnAirTickerConfig::default()
+            },
+            stage_timer: if include(OverlayChannel::Timer) {
+                self.stage_timer.read().await.clone()
+            } else {
+                StageTimerState::default()
+            },
+            credits_roll: if include(OverlayChannel::Credits) {
+                self.credits_roll.read().await.clone()
+            } else {
+                CreditsRollState::default()
+            },
+            setlist: if include(OverlayChannel::Setlist) {
+                self.setlist.read().await.clone()
+            } else {
+                SetlistState::default()
+            },
+            stage_arcade: if include(OverlayChannel::Arcade) {
+                self.stage_arcade.read().await.clone()
+            } else {
+                StageArcadeState::default()
+            },
         }))
     }
 
@@ -1247,6 +1356,61 @@ impl OverlaySharedState {
 
     pub fn clear_media(&self) {
         self.broadcast(&OverlayMessage::ClearMedia);
+    }
+
+    pub async fn update_on_air_ticker(&self, ticker: OnAirTickerConfig) {
+        *self.on_air_ticker.write().await = ticker.clone();
+        let msg = OverlayMessage::OnAirTicker { ticker };
+        if self.should_broadcast(OverlayChannel::Ticker) {
+            self.broadcast(&msg);
+        }
+        if self.should_broadcast_preview(OverlayChannel::Ticker) {
+            self.broadcast_preview(&msg);
+        }
+    }
+
+    pub async fn update_stage_timer(&self, timer: StageTimerState) {
+        *self.stage_timer.write().await = timer.clone();
+        let msg = OverlayMessage::StageTimer { timer };
+        if self.should_broadcast(OverlayChannel::Timer) {
+            self.broadcast(&msg);
+        }
+        if self.should_broadcast_preview(OverlayChannel::Timer) {
+            self.broadcast_preview(&msg);
+        }
+    }
+
+    pub async fn update_credits_roll(&self, credits: CreditsRollState) {
+        *self.credits_roll.write().await = credits.clone();
+        let msg = OverlayMessage::CreditsRoll { credits };
+        if self.should_broadcast(OverlayChannel::Credits) {
+            self.broadcast(&msg);
+        }
+        if self.should_broadcast_preview(OverlayChannel::Credits) {
+            self.broadcast_preview(&msg);
+        }
+    }
+
+    pub async fn update_setlist(&self, setlist: SetlistState) {
+        *self.setlist.write().await = setlist.clone();
+        let msg = OverlayMessage::Setlist { setlist };
+        if self.should_broadcast(OverlayChannel::Setlist) {
+            self.broadcast(&msg);
+        }
+        if self.should_broadcast_preview(OverlayChannel::Setlist) {
+            self.broadcast_preview(&msg);
+        }
+    }
+
+    pub async fn update_stage_arcade(&self, arcade: StageArcadeState) {
+        *self.stage_arcade.write().await = arcade.clone();
+        let msg = OverlayMessage::StageArcade { arcade };
+        if self.should_broadcast(OverlayChannel::Arcade) {
+            self.broadcast(&msg);
+        }
+        if self.should_broadcast_preview(OverlayChannel::Arcade) {
+            self.broadcast_preview(&msg);
+        }
     }
 
     pub async fn update_config(&self, config: OverlayConfig) {
@@ -1531,6 +1695,36 @@ pub fn start_overlay_server(
                     serve_overlay_html(st, &headers, MEDIA_HTML).await
                 }),
             )
+            .route(
+                "/overlay/ticker",
+                get(|st: State<Arc<OverlaySharedState>>, headers: HeaderMap| async move {
+                    serve_overlay_html(st, &headers, TICKER_HTML).await
+                }),
+            )
+            .route(
+                "/overlay/timer",
+                get(|st: State<Arc<OverlaySharedState>>, headers: HeaderMap| async move {
+                    serve_overlay_html(st, &headers, TIMER_HTML).await
+                }),
+            )
+            .route(
+                "/overlay/credits",
+                get(|st: State<Arc<OverlaySharedState>>, headers: HeaderMap| async move {
+                    serve_overlay_html(st, &headers, CREDITS_HTML).await
+                }),
+            )
+            .route(
+                "/overlay/setlist",
+                get(|st: State<Arc<OverlaySharedState>>, headers: HeaderMap| async move {
+                    serve_overlay_html(st, &headers, SETLIST_HTML).await
+                }),
+            )
+            .route(
+                "/overlay/arcade",
+                get(|st: State<Arc<OverlaySharedState>>, headers: HeaderMap| async move {
+                    serve_overlay_html(st, &headers, ARCADE_HTML).await
+                }),
+            )
             // 本番データに一切影響しないプレビュー・テスト専用環境 (/overlay/preview/*)
             .route(
                 "/overlay/preview/comments",
@@ -1584,6 +1778,36 @@ pub fn start_overlay_server(
                 "/overlay/preview/media",
                 get(|st: State<Arc<OverlaySharedState>>, headers: HeaderMap| async move {
                     serve_overlay_html(st, &headers, MEDIA_HTML).await
+                }),
+            )
+            .route(
+                "/overlay/preview/ticker",
+                get(|st: State<Arc<OverlaySharedState>>, headers: HeaderMap| async move {
+                    serve_overlay_html(st, &headers, TICKER_HTML).await
+                }),
+            )
+            .route(
+                "/overlay/preview/timer",
+                get(|st: State<Arc<OverlaySharedState>>, headers: HeaderMap| async move {
+                    serve_overlay_html(st, &headers, TIMER_HTML).await
+                }),
+            )
+            .route(
+                "/overlay/preview/credits",
+                get(|st: State<Arc<OverlaySharedState>>, headers: HeaderMap| async move {
+                    serve_overlay_html(st, &headers, CREDITS_HTML).await
+                }),
+            )
+            .route(
+                "/overlay/preview/setlist",
+                get(|st: State<Arc<OverlaySharedState>>, headers: HeaderMap| async move {
+                    serve_overlay_html(st, &headers, SETLIST_HTML).await
+                }),
+            )
+            .route(
+                "/overlay/preview/arcade",
+                get(|st: State<Arc<OverlaySharedState>>, headers: HeaderMap| async move {
+                    serve_overlay_html(st, &headers, ARCADE_HTML).await
                 }),
             )
             .route("/media/{file_name}", get(media_file_handler))
@@ -2551,6 +2775,7 @@ mod tests {
         let state = make_test_state();
         state
             .push_comment(CommentItem {
+                from_other_channel: false,
                 id: "c1".to_string(),
                 session_id: "s1".to_string(),
                 platform: PlatformKind::Demo,
@@ -2627,6 +2852,7 @@ mod tests {
         // プレビューへコメントを送っても本番状態・本番チャンネルには一切届かない
         state
             .push_preview_comment(CommentItem {
+                from_other_channel: false,
                 id: "prev-1".to_string(),
                 session_id: "preview".to_string(),
                 platform: PlatformKind::Demo,
@@ -2663,6 +2889,7 @@ mod tests {
         // 本番へコメントを送ってもプレビューチャンネルには一切届かない
         state
             .push_comment(CommentItem {
+                from_other_channel: false,
                 id: "prod-1".to_string(),
                 session_id: "live".to_string(),
                 platform: PlatformKind::Demo,

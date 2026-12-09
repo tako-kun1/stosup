@@ -68,7 +68,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => 1799047330;
+  int get rustContentHash => 1109510686;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -85,6 +85,11 @@ abstract class RustLibApi extends BaseApi {
     required String revisionLabel,
   });
 
+  Future<List<ActiveStreamConnection>> crateApiAddStreamConnection({
+    required String urlOrId,
+    required ConnectionMode mode,
+  });
+
   Future<FirstTimeCounterState> crateApiAdjustFirstTimeCount({
     required PlatformInt64 delta,
   });
@@ -97,6 +102,8 @@ abstract class RustLibApi extends BaseApi {
   Future<List<StreamProfileSummary>> crateApiApplyStreamProfile({
     required String id,
   });
+
+  Future<CreditsRollState> crateApiBuildCreditsFromSession();
 
   Future<UpdateInfo> crateApiCheckForUpdates();
 
@@ -118,14 +125,31 @@ abstract class RustLibApi extends BaseApi {
 
   Future<PickedCommentState> crateApiClearPickedComment();
 
+  Future<List<String>> crateApiClearReadComments();
+
   Future<void> crateApiClearRecentComments();
+
+  Future<StageArcadeState> crateApiClearStageArcadeDisplay();
 
   Future<ConnectionStateDto> crateApiConnectDemo({
     required String sessionName,
     required bool autoGenerate,
   });
 
+  Future<ConnectionStateDto> crateApiConnectNiconico({
+    required String urlOrLiveId,
+  });
+
   Future<ObsWsStatus> crateApiConnectObsWs();
+
+  Future<ConnectionStateDto> crateApiConnectTwitcasting({
+    required String urlOrUserId,
+    required ConnectionMode mode,
+  });
+
+  Future<ConnectionStateDto> crateApiConnectTwitch({
+    required String channelOrUrl,
+  });
 
   Future<ConnectionStateDto> crateApiConnectYoutube({
     required String urlOrVideoId,
@@ -157,6 +181,8 @@ abstract class RustLibApi extends BaseApi {
     required String id,
   });
 
+  Future<List<SoundPadItem>> crateApiDeleteSoundPad({required String id});
+
   Future<List<StreamProfileSummary>> crateApiDeleteStreamProfile({
     required String id,
   });
@@ -177,6 +203,10 @@ abstract class RustLibApi extends BaseApi {
   Future<ObsWsStatus> crateApiDisconnectObsWs();
 
   Future<void> crateApiDisconnectStream();
+
+  Future<List<ActiveStreamConnection>> crateApiDisconnectStreamById({
+    required String connectionId,
+  });
 
   Future<YouTubeOAuthStatus> crateApiDisconnectYoutubeOauth();
 
@@ -225,6 +255,8 @@ abstract class RustLibApi extends BaseApi {
 
   Future<ConnectionStateDto> crateApiGetConnectionState();
 
+  Future<CreditsRollState> crateApiGetCreditsRoll();
+
   Future<ReleaseNotesInfo> crateApiGetCurrentReleaseNotes();
 
   Future<FeatureFlags> crateApiGetFeatureFlags();
@@ -241,9 +273,13 @@ abstract class RustLibApi extends BaseApi {
 
   Future<OnAirReportDto> crateApiGetOnAirReport({required String sessionId});
 
+  Future<OnAirTickerConfig> crateApiGetOnAirTicker();
+
   Future<OverlayClientStats> crateApiGetOverlayClientStats();
 
   Future<OverlayConfig> crateApiGetOverlayConfig();
+
+  Future<OwnChannelConfig> crateApiGetOwnChannelConfig();
 
   Future<PickedCommentState> crateApiGetPickedComment();
 
@@ -251,13 +287,23 @@ abstract class RustLibApi extends BaseApi {
 
   Future<QueueState> crateApiGetQueueState();
 
+  Future<List<String>> crateApiGetReadCommentIds();
+
   Future<List<CommentItem>> crateApiGetRecentComments();
 
   Future<RemoteAccessStatus> crateApiGetRemoteAccessStatus();
 
+  Future<SetlistState> crateApiGetSetlist();
+
+  Future<StageArcadeState> crateApiGetStageArcade();
+
+  Future<StageTimerState> crateApiGetStageTimer();
+
   Future<ReleaseNotesInfo> crateApiGetStartupReleaseNotes();
 
   Future<AppThemeMode> crateApiGetThemeMode();
+
+  Future<TwitCastingAuthStatus> crateApiGetTwitcastingAuthStatus();
 
   Future<UiPreferences> crateApiGetUiPreferences();
 
@@ -281,6 +327,8 @@ abstract class RustLibApi extends BaseApi {
     required String installerPath,
     required bool silent,
   });
+
+  Future<List<ActiveStreamConnection>> crateApiListActiveConnections();
 
   Future<List<ConnectionHistoryItem>> crateApiListConnectionHistory();
 
@@ -306,6 +354,8 @@ abstract class RustLibApi extends BaseApi {
 
   Future<List<SavedChannelItem>> crateApiListSavedChannels();
 
+  Future<List<SoundPadItem>> crateApiListSoundPads();
+
   Future<List<StreamProfileSummary>> crateApiListStreamProfiles();
 
   Future<List<StreamSessionSummary>> crateApiListStreamSessions({
@@ -319,6 +369,10 @@ abstract class RustLibApi extends BaseApi {
   Future<List<WordCounterConfig>> crateApiListWordCounters();
 
   Future<List<MonetizationItem>> crateApiMarkAllMonetizationChecked();
+
+  Future<List<String>> crateApiMarkCommentsRead({
+    required List<String> commentIds,
+  });
 
   Future<void> crateApiMarkReleaseNotesSeen();
 
@@ -339,6 +393,8 @@ abstract class RustLibApi extends BaseApi {
   Future<String?> crateApiPickModArchiveDialog();
 
   Future<String?> crateApiPickSoundFileDialog();
+
+  Future<CreditsRollState> crateApiPlayCreditsRoll();
 
   Future<String> crateApiPostChatMessage({required String text});
 
@@ -379,6 +435,8 @@ abstract class RustLibApi extends BaseApi {
 
   Future<FirstTimeCounterState> crateApiResetFirstTimeSessionCount();
 
+  Future<OnAirTickerConfig> crateApiResetOnAirTickerElapsed();
+
   Future<PollState> crateApiResetPoll();
 
   Future<void> crateApiResetUserLotteryWinners();
@@ -391,6 +449,10 @@ abstract class RustLibApi extends BaseApi {
 
   Future<ResolvedYouTubeLive> crateApiResolveYoutubeLive({
     required String input,
+  });
+
+  Future<CreditsRollState> crateApiSaveCreditsRoll({
+    required CreditsRollState state,
   });
 
   Future<List<StreamProfileSummary>> crateApiSaveCurrentAsProfile({
@@ -429,8 +491,19 @@ abstract class RustLibApi extends BaseApi {
 
   Future<ObsWsConfig> crateApiSaveObsWsConfig({required ObsWsConfig config});
 
+  Future<OnAirTickerConfig> crateApiSaveOnAirTicker({
+    required OnAirTickerConfig config,
+  });
+
   Future<OverlayConfig> crateApiSaveOverlayConfig({
     required OverlayConfig config,
+  });
+
+  Future<OwnChannelConfig> crateApiSaveOwnChannelConfig({
+    required String youtube,
+    required String twitch,
+    required String niconico,
+    required String twitcasting,
   });
 
   Future<PollState> crateApiSavePollConfig({required PollConfig config});
@@ -445,7 +518,21 @@ abstract class RustLibApi extends BaseApi {
     required SavedChannelItem item,
   });
 
+  Future<SetlistState> crateApiSaveSetlist({required SetlistState state});
+
+  Future<StageArcadeState> crateApiSaveStageArcade({
+    required StageArcadeState state,
+  });
+
+  Future<StageTimerState> crateApiSaveStageTimer({
+    required StageTimerState state,
+  });
+
   Future<AppThemeMode> crateApiSaveThemeMode({required AppThemeMode mode});
+
+  Future<TwitCastingAuthStatus> crateApiSaveTwitcastingAccessToken({
+    String? accessToken,
+  });
 
   Future<UiPreferences> crateApiSaveUiPreferences({
     required UiPreferences prefs,
@@ -498,6 +585,48 @@ abstract class RustLibApi extends BaseApi {
     required String memo,
   });
 
+  Future<SetlistState> crateApiSetlistAddRequest({
+    required String title,
+    required String artist,
+    required String requester,
+  });
+
+  Future<SetlistState> crateApiSetlistClearAll();
+
+  Future<SetlistState> crateApiSetlistFinishCurrent();
+
+  Future<SetlistState> crateApiSetlistPromoteRequest({required String songId});
+
+  Future<SetlistState> crateApiSetlistRemoveRequest({required String songId});
+
+  Future<SetlistState> crateApiSetlistRemoveSung({required String songId});
+
+  Future<SetlistState> crateApiSetlistSetCurrentSong({
+    required String title,
+    required String artist,
+    required String requester,
+  });
+
+  Future<OwnChannelConfig> crateApiSkipOwnChannelSetup();
+
+  Future<StageArcadeState> crateApiSpinTopicRoulette();
+
+  Future<StageTimerState> crateApiStageTimerAdjustGoal({
+    required PlatformInt64 delta,
+  });
+
+  Future<StageTimerState> crateApiStageTimerAdjustSeconds({
+    required PlatformInt64 deltaSec,
+  });
+
+  Future<StageTimerState> crateApiStageTimerNextPomodoro();
+
+  Future<StageTimerState> crateApiStageTimerPause();
+
+  Future<StageTimerState> crateApiStageTimerReset();
+
+  Future<StageTimerState> crateApiStageTimerStart();
+
   Future<CommentLotteryState> crateApiStartCommentLottery({
     required CommentLotteryConfig config,
   });
@@ -507,6 +636,8 @@ abstract class RustLibApi extends BaseApi {
   Future<YouTubeOAuthStatus> crateApiStartYoutubeOauthLogin();
 
   Future<CommentLotteryState> crateApiStopCommentLottery();
+
+  Future<CreditsRollState> crateApiStopCreditsRoll();
 
   Future<PollState> crateApiStopPoll();
 
@@ -532,15 +663,23 @@ abstract class RustLibApi extends BaseApi {
 
   Future<void> crateApiTestObsRule({required String ruleId});
 
+  Future<List<String>> crateApiToggleCommentRead({required String commentId});
+
   Future<List<ConnectionHistoryItem>> crateApiToggleConnectionHistoryFavorite({
     required String id,
     required bool favorite,
   });
 
+  Future<void> crateApiTriggerSoundPad({required String id});
+
   Future<List<InstalledMod>> crateApiUninstallMod({required String modId});
 
   Future<CommentLotteryState> crateApiUpdateCommentLotteryConfig({
     required CommentLotteryConfig config,
+  });
+
+  Future<List<SoundPadItem>> crateApiUpsertSoundPad({
+    required SoundPadItem item,
   });
 }
 
@@ -588,6 +727,41 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<List<ActiveStreamConnection>> crateApiAddStreamConnection({
+    required String urlOrId,
+    required ConnectionMode mode,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(urlOrId, serializer);
+          sse_encode_connection_mode(mode, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 2,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_active_stream_connection,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiAddStreamConnectionConstMeta,
+        argValues: [urlOrId, mode],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiAddStreamConnectionConstMeta =>
+      const TaskConstMeta(
+        debugName: "add_stream_connection",
+        argNames: ["urlOrId", "mode"],
+      );
+
+  @override
   Future<FirstTimeCounterState> crateApiAdjustFirstTimeCount({
     required PlatformInt64 delta,
   }) {
@@ -599,7 +773,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 2,
+            funcId: 3,
             port: port_,
           );
         },
@@ -634,7 +808,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 3,
+            funcId: 4,
             port: port_,
           );
         },
@@ -666,7 +840,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 4,
+            funcId: 5,
             port: port_,
           );
         },
@@ -685,6 +859,36 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "apply_stream_profile", argNames: ["id"]);
 
   @override
+  Future<CreditsRollState> crateApiBuildCreditsFromSession() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 6,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_credits_roll_state,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiBuildCreditsFromSessionConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiBuildCreditsFromSessionConstMeta =>
+      const TaskConstMeta(
+        debugName: "build_credits_from_session",
+        argNames: [],
+      );
+
+  @override
   Future<UpdateInfo> crateApiCheckForUpdates() {
     return handler.executeNormal(
       NormalTask(
@@ -693,7 +897,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 5,
+            funcId: 7,
             port: port_,
           );
         },
@@ -723,7 +927,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 6,
+            funcId: 8,
             port: port_,
           );
         },
@@ -752,7 +956,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 7,
+            funcId: 9,
             port: port_,
           );
         },
@@ -782,7 +986,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 8,
+            funcId: 10,
             port: port_,
           );
         },
@@ -812,7 +1016,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 9,
+            funcId: 11,
             port: port_,
           );
         },
@@ -839,7 +1043,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 10,
+            funcId: 12,
             port: port_,
           );
         },
@@ -866,7 +1070,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 11,
+            funcId: 13,
             port: port_,
           );
         },
@@ -893,7 +1097,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 12,
+            funcId: 14,
             port: port_,
           );
         },
@@ -912,6 +1116,33 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "clear_picked_comment", argNames: []);
 
   @override
+  Future<List<String>> crateApiClearReadComments() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 15,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_String,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiClearReadCommentsConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiClearReadCommentsConstMeta =>
+      const TaskConstMeta(debugName: "clear_read_comments", argNames: []);
+
+  @override
   Future<void> crateApiClearRecentComments() {
     return handler.executeNormal(
       NormalTask(
@@ -920,7 +1151,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 13,
+            funcId: 16,
             port: port_,
           );
         },
@@ -939,6 +1170,36 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "clear_recent_comments", argNames: []);
 
   @override
+  Future<StageArcadeState> crateApiClearStageArcadeDisplay() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 17,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_stage_arcade_state,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiClearStageArcadeDisplayConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiClearStageArcadeDisplayConstMeta =>
+      const TaskConstMeta(
+        debugName: "clear_stage_arcade_display",
+        argNames: [],
+      );
+
+  @override
   Future<ConnectionStateDto> crateApiConnectDemo({
     required String sessionName,
     required bool autoGenerate,
@@ -952,7 +1213,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 14,
+            funcId: 18,
             port: port_,
           );
         },
@@ -973,6 +1234,38 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   );
 
   @override
+  Future<ConnectionStateDto> crateApiConnectNiconico({
+    required String urlOrLiveId,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(urlOrLiveId, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 19,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_connection_state_dto,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiConnectNiconicoConstMeta,
+        argValues: [urlOrLiveId],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiConnectNiconicoConstMeta => const TaskConstMeta(
+    debugName: "connect_niconico",
+    argNames: ["urlOrLiveId"],
+  );
+
+  @override
   Future<ObsWsStatus> crateApiConnectObsWs() {
     return handler.executeNormal(
       NormalTask(
@@ -981,7 +1274,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 15,
+            funcId: 20,
             port: port_,
           );
         },
@@ -1000,6 +1293,72 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "connect_obs_ws", argNames: []);
 
   @override
+  Future<ConnectionStateDto> crateApiConnectTwitcasting({
+    required String urlOrUserId,
+    required ConnectionMode mode,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(urlOrUserId, serializer);
+          sse_encode_connection_mode(mode, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 21,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_connection_state_dto,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiConnectTwitcastingConstMeta,
+        argValues: [urlOrUserId, mode],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiConnectTwitcastingConstMeta => const TaskConstMeta(
+    debugName: "connect_twitcasting",
+    argNames: ["urlOrUserId", "mode"],
+  );
+
+  @override
+  Future<ConnectionStateDto> crateApiConnectTwitch({
+    required String channelOrUrl,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(channelOrUrl, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 22,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_connection_state_dto,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiConnectTwitchConstMeta,
+        argValues: [channelOrUrl],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiConnectTwitchConstMeta => const TaskConstMeta(
+    debugName: "connect_twitch",
+    argNames: ["channelOrUrl"],
+  );
+
+  @override
   Future<ConnectionStateDto> crateApiConnectYoutube({
     required String urlOrVideoId,
     required ConnectionMode mode,
@@ -1013,7 +1372,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 16,
+            funcId: 23,
             port: port_,
           );
         },
@@ -1047,7 +1406,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 17,
+            funcId: 24,
             port: port_,
           );
         },
@@ -1080,7 +1439,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 18,
+            funcId: 25,
             port: port_,
           );
         },
@@ -1113,7 +1472,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 19,
+            funcId: 26,
             port: port_,
           );
         },
@@ -1143,7 +1502,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 20,
+            funcId: 27,
             port: port_,
           );
         },
@@ -1176,7 +1535,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 21,
+            funcId: 28,
             port: port_,
           );
         },
@@ -1207,7 +1566,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 22,
+            funcId: 29,
             port: port_,
           );
         },
@@ -1237,7 +1596,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 23,
+            funcId: 30,
             port: port_,
           );
         },
@@ -1256,6 +1615,34 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "delete_saved_channel", argNames: ["id"]);
 
   @override
+  Future<List<SoundPadItem>> crateApiDeleteSoundPad({required String id}) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(id, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 31,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_sound_pad_item,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiDeleteSoundPadConstMeta,
+        argValues: [id],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiDeleteSoundPadConstMeta =>
+      const TaskConstMeta(debugName: "delete_sound_pad", argNames: ["id"]);
+
+  @override
   Future<List<StreamProfileSummary>> crateApiDeleteStreamProfile({
     required String id,
   }) {
@@ -1267,7 +1654,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 24,
+            funcId: 32,
             port: port_,
           );
         },
@@ -1297,7 +1684,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 25,
+            funcId: 33,
             port: port_,
           );
         },
@@ -1332,7 +1719,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 26,
+            funcId: 34,
             port: port_,
           );
         },
@@ -1364,7 +1751,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 27,
+            funcId: 35,
             port: port_,
           );
         },
@@ -1391,7 +1778,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 28,
+            funcId: 36,
             port: port_,
           );
         },
@@ -1418,7 +1805,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 29,
+            funcId: 37,
             port: port_,
           );
         },
@@ -1437,6 +1824,39 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "disconnect_stream", argNames: []);
 
   @override
+  Future<List<ActiveStreamConnection>> crateApiDisconnectStreamById({
+    required String connectionId,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(connectionId, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 38,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_active_stream_connection,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiDisconnectStreamByIdConstMeta,
+        argValues: [connectionId],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiDisconnectStreamByIdConstMeta =>
+      const TaskConstMeta(
+        debugName: "disconnect_stream_by_id",
+        argNames: ["connectionId"],
+      );
+
+  @override
   Future<YouTubeOAuthStatus> crateApiDisconnectYoutubeOauth() {
     return handler.executeNormal(
       NormalTask(
@@ -1445,7 +1865,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 30,
+            funcId: 39,
             port: port_,
           );
         },
@@ -1485,7 +1905,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             pdeCallFfi(
               generalizedFrbRustBinding,
               serializer,
-              funcId: 31,
+              funcId: 40,
               port: port_,
             );
           },
@@ -1517,7 +1937,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 32,
+            funcId: 41,
             port: port_,
           );
         },
@@ -1547,7 +1967,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 33,
+            funcId: 42,
             port: port_,
           );
         },
@@ -1581,7 +2001,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 34,
+            funcId: 43,
             port: port_,
           );
         },
@@ -1614,7 +2034,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 35,
+            funcId: 44,
             port: port_,
           );
         },
@@ -1648,7 +2068,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 36,
+            funcId: 45,
             port: port_,
           );
         },
@@ -1681,7 +2101,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 37,
+            funcId: 46,
             port: port_,
           );
         },
@@ -1714,7 +2134,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 38,
+            funcId: 47,
             port: port_,
           );
         },
@@ -1747,7 +2167,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 39,
+            funcId: 48,
             port: port_,
           );
         },
@@ -1774,7 +2194,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       SyncTask(
         callFfi: () {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 40)!;
+          return pdeCallFfi(generalizedFrbRustBinding, serializer, funcId: 49)!;
         },
         codec: SseCodec(
           decodeSuccessData: sse_decode_String,
@@ -1799,7 +2219,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 41,
+            funcId: 50,
             port: port_,
           );
         },
@@ -1826,7 +2246,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 42,
+            funcId: 51,
             port: port_,
           );
         },
@@ -1845,6 +2265,33 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "get_connection_state", argNames: []);
 
   @override
+  Future<CreditsRollState> crateApiGetCreditsRoll() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 52,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_credits_roll_state,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiGetCreditsRollConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiGetCreditsRollConstMeta =>
+      const TaskConstMeta(debugName: "get_credits_roll", argNames: []);
+
+  @override
   Future<ReleaseNotesInfo> crateApiGetCurrentReleaseNotes() {
     return handler.executeNormal(
       NormalTask(
@@ -1853,7 +2300,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 43,
+            funcId: 53,
             port: port_,
           );
         },
@@ -1880,7 +2327,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 44,
+            funcId: 54,
             port: port_,
           );
         },
@@ -1907,7 +2354,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 45,
+            funcId: 55,
             port: port_,
           );
         },
@@ -1934,7 +2381,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 46,
+            funcId: 56,
             port: port_,
           );
         },
@@ -1961,7 +2408,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 47,
+            funcId: 57,
             port: port_,
           );
         },
@@ -1988,7 +2435,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 48,
+            funcId: 58,
             port: port_,
           );
         },
@@ -2015,7 +2462,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 49,
+            funcId: 59,
             port: port_,
           );
         },
@@ -2043,7 +2490,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 50,
+            funcId: 60,
             port: port_,
           );
         },
@@ -2064,6 +2511,33 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   );
 
   @override
+  Future<OnAirTickerConfig> crateApiGetOnAirTicker() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 61,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_on_air_ticker_config,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiGetOnAirTickerConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiGetOnAirTickerConstMeta =>
+      const TaskConstMeta(debugName: "get_on_air_ticker", argNames: []);
+
+  @override
   Future<OverlayClientStats> crateApiGetOverlayClientStats() {
     return handler.executeNormal(
       NormalTask(
@@ -2072,7 +2546,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 51,
+            funcId: 62,
             port: port_,
           );
         },
@@ -2099,7 +2573,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 52,
+            funcId: 63,
             port: port_,
           );
         },
@@ -2118,6 +2592,33 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "get_overlay_config", argNames: []);
 
   @override
+  Future<OwnChannelConfig> crateApiGetOwnChannelConfig() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 64,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_own_channel_config,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiGetOwnChannelConfigConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiGetOwnChannelConfigConstMeta =>
+      const TaskConstMeta(debugName: "get_own_channel_config", argNames: []);
+
+  @override
   Future<PickedCommentState> crateApiGetPickedComment() {
     return handler.executeNormal(
       NormalTask(
@@ -2126,7 +2627,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 53,
+            funcId: 65,
             port: port_,
           );
         },
@@ -2153,7 +2654,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 54,
+            funcId: 66,
             port: port_,
           );
         },
@@ -2180,7 +2681,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 55,
+            funcId: 67,
             port: port_,
           );
         },
@@ -2199,6 +2700,33 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "get_queue_state", argNames: []);
 
   @override
+  Future<List<String>> crateApiGetReadCommentIds() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 68,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_String,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiGetReadCommentIdsConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiGetReadCommentIdsConstMeta =>
+      const TaskConstMeta(debugName: "get_read_comment_ids", argNames: []);
+
+  @override
   Future<List<CommentItem>> crateApiGetRecentComments() {
     return handler.executeNormal(
       NormalTask(
@@ -2207,7 +2735,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 56,
+            funcId: 69,
             port: port_,
           );
         },
@@ -2234,7 +2762,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 57,
+            funcId: 70,
             port: port_,
           );
         },
@@ -2253,6 +2781,87 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "get_remote_access_status", argNames: []);
 
   @override
+  Future<SetlistState> crateApiGetSetlist() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 71,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_setlist_state,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiGetSetlistConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiGetSetlistConstMeta =>
+      const TaskConstMeta(debugName: "get_setlist", argNames: []);
+
+  @override
+  Future<StageArcadeState> crateApiGetStageArcade() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 72,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_stage_arcade_state,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiGetStageArcadeConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiGetStageArcadeConstMeta =>
+      const TaskConstMeta(debugName: "get_stage_arcade", argNames: []);
+
+  @override
+  Future<StageTimerState> crateApiGetStageTimer() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 73,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_stage_timer_state,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiGetStageTimerConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiGetStageTimerConstMeta =>
+      const TaskConstMeta(debugName: "get_stage_timer", argNames: []);
+
+  @override
   Future<ReleaseNotesInfo> crateApiGetStartupReleaseNotes() {
     return handler.executeNormal(
       NormalTask(
@@ -2261,7 +2870,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 58,
+            funcId: 74,
             port: port_,
           );
         },
@@ -2288,7 +2897,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 59,
+            funcId: 75,
             port: port_,
           );
         },
@@ -2307,6 +2916,36 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "get_theme_mode", argNames: []);
 
   @override
+  Future<TwitCastingAuthStatus> crateApiGetTwitcastingAuthStatus() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 76,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_twit_casting_auth_status,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiGetTwitcastingAuthStatusConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiGetTwitcastingAuthStatusConstMeta =>
+      const TaskConstMeta(
+        debugName: "get_twitcasting_auth_status",
+        argNames: [],
+      );
+
+  @override
   Future<UiPreferences> crateApiGetUiPreferences() {
     return handler.executeNormal(
       NormalTask(
@@ -2315,7 +2954,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 60,
+            funcId: 77,
             port: port_,
           );
         },
@@ -2342,7 +2981,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 61,
+            funcId: 78,
             port: port_,
           );
         },
@@ -2369,7 +3008,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 62,
+            funcId: 79,
             port: port_,
           );
         },
@@ -2399,7 +3038,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 63,
+            funcId: 80,
             port: port_,
           );
         },
@@ -2431,7 +3070,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 64,
+            funcId: 81,
             port: port_,
           );
         },
@@ -2461,7 +3100,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 65,
+            funcId: 82,
             port: port_,
           );
         },
@@ -2490,7 +3129,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 66,
+            funcId: 83,
             port: port_,
           );
         },
@@ -2521,7 +3160,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 67,
+            funcId: 84,
             port: port_,
           );
         },
@@ -2553,7 +3192,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 68,
+            funcId: 85,
             port: port_,
           );
         },
@@ -2575,6 +3214,33 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<List<ActiveStreamConnection>> crateApiListActiveConnections() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 86,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_active_stream_connection,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiListActiveConnectionsConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiListActiveConnectionsConstMeta =>
+      const TaskConstMeta(debugName: "list_active_connections", argNames: []);
+
+  @override
   Future<List<ConnectionHistoryItem>> crateApiListConnectionHistory() {
     return handler.executeNormal(
       NormalTask(
@@ -2583,7 +3249,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 69,
+            funcId: 87,
             port: port_,
           );
         },
@@ -2610,7 +3276,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 70,
+            funcId: 88,
             port: port_,
           );
         },
@@ -2637,7 +3303,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 71,
+            funcId: 89,
             port: port_,
           );
         },
@@ -2664,7 +3330,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 72,
+            funcId: 90,
             port: port_,
           );
         },
@@ -2692,7 +3358,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 73,
+            funcId: 91,
             port: port_,
           );
         },
@@ -2721,7 +3387,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 74,
+            funcId: 92,
             port: port_,
           );
         },
@@ -2751,7 +3417,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 75,
+            funcId: 93,
             port: port_,
           );
         },
@@ -2783,7 +3449,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 76,
+            funcId: 94,
             port: port_,
           );
         },
@@ -2813,7 +3479,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 77,
+            funcId: 95,
             port: port_,
           );
         },
@@ -2840,7 +3506,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 78,
+            funcId: 96,
             port: port_,
           );
         },
@@ -2859,6 +3525,33 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "list_saved_channels", argNames: []);
 
   @override
+  Future<List<SoundPadItem>> crateApiListSoundPads() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 97,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_sound_pad_item,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiListSoundPadsConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiListSoundPadsConstMeta =>
+      const TaskConstMeta(debugName: "list_sound_pads", argNames: []);
+
+  @override
   Future<List<StreamProfileSummary>> crateApiListStreamProfiles() {
     return handler.executeNormal(
       NormalTask(
@@ -2867,7 +3560,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 79,
+            funcId: 98,
             port: port_,
           );
         },
@@ -2897,7 +3590,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 80,
+            funcId: 99,
             port: port_,
           );
         },
@@ -2926,7 +3619,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 81,
+            funcId: 100,
             port: port_,
           );
         },
@@ -2953,7 +3646,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 82,
+            funcId: 101,
             port: port_,
           );
         },
@@ -2980,7 +3673,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 83,
+            funcId: 102,
             port: port_,
           );
         },
@@ -3007,7 +3700,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 84,
+            funcId: 103,
             port: port_,
           );
         },
@@ -3029,6 +3722,38 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<List<String>> crateApiMarkCommentsRead({
+    required List<String> commentIds,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_list_String(commentIds, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 104,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_String,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiMarkCommentsReadConstMeta,
+        argValues: [commentIds],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiMarkCommentsReadConstMeta => const TaskConstMeta(
+    debugName: "mark_comments_read",
+    argNames: ["commentIds"],
+  );
+
+  @override
   Future<void> crateApiMarkReleaseNotesSeen() {
     return handler.executeNormal(
       NormalTask(
@@ -3037,7 +3762,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 85,
+            funcId: 105,
             port: port_,
           );
         },
@@ -3065,7 +3790,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 86,
+            funcId: 106,
             port: port_,
           );
         },
@@ -3092,7 +3817,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 87,
+            funcId: 107,
             port: port_,
           );
         },
@@ -3119,7 +3844,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 88,
+            funcId: 108,
             port: port_,
           );
         },
@@ -3146,7 +3871,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 89,
+            funcId: 109,
             port: port_,
           );
         },
@@ -3176,7 +3901,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 90,
+            funcId: 110,
             port: port_,
           );
         },
@@ -3203,7 +3928,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 91,
+            funcId: 111,
             port: port_,
           );
         },
@@ -3230,7 +3955,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 92,
+            funcId: 112,
             port: port_,
           );
         },
@@ -3257,7 +3982,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 93,
+            funcId: 113,
             port: port_,
           );
         },
@@ -3276,6 +4001,33 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "pick_sound_file_dialog", argNames: []);
 
   @override
+  Future<CreditsRollState> crateApiPlayCreditsRoll() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 114,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_credits_roll_state,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiPlayCreditsRollConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiPlayCreditsRollConstMeta =>
+      const TaskConstMeta(debugName: "play_credits_roll", argNames: []);
+
+  @override
   Future<String> crateApiPostChatMessage({required String text}) {
     return handler.executeNormal(
       NormalTask(
@@ -3285,7 +4037,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 94,
+            funcId: 115,
             port: port_,
           );
         },
@@ -3317,7 +4069,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 95,
+            funcId: 116,
             port: port_,
           );
         },
@@ -3351,7 +4103,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 96,
+            funcId: 117,
             port: port_,
           );
         },
@@ -3380,7 +4132,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 97,
+            funcId: 118,
             port: port_,
           );
         },
@@ -3408,7 +4160,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 98,
+            funcId: 119,
             port: port_,
           );
         },
@@ -3438,7 +4190,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 99,
+            funcId: 120,
             port: port_,
           );
         },
@@ -3467,7 +4219,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 100,
+            funcId: 121,
             port: port_,
           );
         },
@@ -3499,7 +4251,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 101,
+            funcId: 122,
             port: port_,
           );
         },
@@ -3528,7 +4280,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 102,
+            funcId: 123,
             port: port_,
           );
         },
@@ -3555,7 +4307,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 103,
+            funcId: 124,
             port: port_,
           );
         },
@@ -3582,7 +4334,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 104,
+            funcId: 125,
             port: port_,
           );
         },
@@ -3612,7 +4364,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 105,
+            funcId: 126,
             port: port_,
           );
         },
@@ -3642,7 +4394,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 106,
+            funcId: 127,
             port: port_,
           );
         },
@@ -3672,7 +4424,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 107,
+            funcId: 128,
             port: port_,
           );
         },
@@ -3694,6 +4446,36 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<OnAirTickerConfig> crateApiResetOnAirTickerElapsed() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 129,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_on_air_ticker_config,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiResetOnAirTickerElapsedConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiResetOnAirTickerElapsedConstMeta =>
+      const TaskConstMeta(
+        debugName: "reset_on_air_ticker_elapsed",
+        argNames: [],
+      );
+
+  @override
   Future<PollState> crateApiResetPoll() {
     return handler.executeNormal(
       NormalTask(
@@ -3702,7 +4484,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 108,
+            funcId: 130,
             port: port_,
           );
         },
@@ -3729,7 +4511,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 109,
+            funcId: 131,
             port: port_,
           );
         },
@@ -3760,7 +4542,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 110,
+            funcId: 132,
             port: port_,
           );
         },
@@ -3790,7 +4572,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 111,
+            funcId: 133,
             port: port_,
           );
         },
@@ -3820,7 +4602,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 112,
+            funcId: 134,
             port: port_,
           );
         },
@@ -3841,6 +4623,36 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   );
 
   @override
+  Future<CreditsRollState> crateApiSaveCreditsRoll({
+    required CreditsRollState state,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_box_autoadd_credits_roll_state(state, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 135,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_credits_roll_state,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiSaveCreditsRollConstMeta,
+        argValues: [state],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSaveCreditsRollConstMeta =>
+      const TaskConstMeta(debugName: "save_credits_roll", argNames: ["state"]);
+
+  @override
   Future<List<StreamProfileSummary>> crateApiSaveCurrentAsProfile({
     String? id,
     required String name,
@@ -3856,7 +4668,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 113,
+            funcId: 136,
             port: port_,
           );
         },
@@ -3889,7 +4701,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 114,
+            funcId: 137,
             port: port_,
           );
         },
@@ -3920,7 +4732,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 115,
+            funcId: 138,
             port: port_,
           );
         },
@@ -3950,7 +4762,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 116,
+            funcId: 139,
             port: port_,
           );
         },
@@ -3983,7 +4795,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 117,
+            funcId: 140,
             port: port_,
           );
         },
@@ -4013,7 +4825,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 118,
+            funcId: 141,
             port: port_,
           );
         },
@@ -4045,7 +4857,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 119,
+            funcId: 142,
             port: port_,
           );
         },
@@ -4078,7 +4890,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 120,
+            funcId: 143,
             port: port_,
           );
         },
@@ -4109,7 +4921,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 121,
+            funcId: 144,
             port: port_,
           );
         },
@@ -4137,7 +4949,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 122,
+            funcId: 145,
             port: port_,
           );
         },
@@ -4158,6 +4970,38 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   );
 
   @override
+  Future<OnAirTickerConfig> crateApiSaveOnAirTicker({
+    required OnAirTickerConfig config,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_box_autoadd_on_air_ticker_config(config, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 146,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_on_air_ticker_config,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiSaveOnAirTickerConstMeta,
+        argValues: [config],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSaveOnAirTickerConstMeta => const TaskConstMeta(
+    debugName: "save_on_air_ticker",
+    argNames: ["config"],
+  );
+
+  @override
   Future<OverlayConfig> crateApiSaveOverlayConfig({
     required OverlayConfig config,
   }) {
@@ -4169,7 +5013,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 123,
+            funcId: 147,
             port: port_,
           );
         },
@@ -4190,6 +5034,45 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   );
 
   @override
+  Future<OwnChannelConfig> crateApiSaveOwnChannelConfig({
+    required String youtube,
+    required String twitch,
+    required String niconico,
+    required String twitcasting,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(youtube, serializer);
+          sse_encode_String(twitch, serializer);
+          sse_encode_String(niconico, serializer);
+          sse_encode_String(twitcasting, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 148,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_own_channel_config,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiSaveOwnChannelConfigConstMeta,
+        argValues: [youtube, twitch, niconico, twitcasting],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSaveOwnChannelConfigConstMeta =>
+      const TaskConstMeta(
+        debugName: "save_own_channel_config",
+        argNames: ["youtube", "twitch", "niconico", "twitcasting"],
+      );
+
+  @override
   Future<PollState> crateApiSavePollConfig({required PollConfig config}) {
     return handler.executeNormal(
       NormalTask(
@@ -4199,7 +5082,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 124,
+            funcId: 149,
             port: port_,
           );
         },
@@ -4227,7 +5110,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 125,
+            funcId: 150,
             port: port_,
           );
         },
@@ -4257,7 +5140,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 126,
+            funcId: 151,
             port: port_,
           );
         },
@@ -4290,7 +5173,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 127,
+            funcId: 152,
             port: port_,
           );
         },
@@ -4309,6 +5192,94 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "save_saved_channel", argNames: ["item"]);
 
   @override
+  Future<SetlistState> crateApiSaveSetlist({required SetlistState state}) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_box_autoadd_setlist_state(state, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 153,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_setlist_state,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiSaveSetlistConstMeta,
+        argValues: [state],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSaveSetlistConstMeta =>
+      const TaskConstMeta(debugName: "save_setlist", argNames: ["state"]);
+
+  @override
+  Future<StageArcadeState> crateApiSaveStageArcade({
+    required StageArcadeState state,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_box_autoadd_stage_arcade_state(state, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 154,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_stage_arcade_state,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiSaveStageArcadeConstMeta,
+        argValues: [state],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSaveStageArcadeConstMeta =>
+      const TaskConstMeta(debugName: "save_stage_arcade", argNames: ["state"]);
+
+  @override
+  Future<StageTimerState> crateApiSaveStageTimer({
+    required StageTimerState state,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_box_autoadd_stage_timer_state(state, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 155,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_stage_timer_state,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiSaveStageTimerConstMeta,
+        argValues: [state],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSaveStageTimerConstMeta =>
+      const TaskConstMeta(debugName: "save_stage_timer", argNames: ["state"]);
+
+  @override
   Future<AppThemeMode> crateApiSaveThemeMode({required AppThemeMode mode}) {
     return handler.executeNormal(
       NormalTask(
@@ -4318,7 +5289,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 128,
+            funcId: 156,
             port: port_,
           );
         },
@@ -4337,6 +5308,39 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "save_theme_mode", argNames: ["mode"]);
 
   @override
+  Future<TwitCastingAuthStatus> crateApiSaveTwitcastingAccessToken({
+    String? accessToken,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_opt_String(accessToken, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 157,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_twit_casting_auth_status,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiSaveTwitcastingAccessTokenConstMeta,
+        argValues: [accessToken],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSaveTwitcastingAccessTokenConstMeta =>
+      const TaskConstMeta(
+        debugName: "save_twitcasting_access_token",
+        argNames: ["accessToken"],
+      );
+
+  @override
   Future<UiPreferences> crateApiSaveUiPreferences({
     required UiPreferences prefs,
   }) {
@@ -4348,7 +5352,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 129,
+            funcId: 158,
             port: port_,
           );
         },
@@ -4380,7 +5384,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 130,
+            funcId: 159,
             port: port_,
           );
         },
@@ -4414,7 +5418,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 131,
+            funcId: 160,
             port: port_,
           );
         },
@@ -4451,7 +5455,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 132,
+            funcId: 161,
             port: port_,
           );
         },
@@ -4489,7 +5493,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 133,
+            funcId: 162,
             port: port_,
           );
         },
@@ -4520,7 +5524,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 134,
+            funcId: 163,
             port: port_,
           );
         },
@@ -4555,7 +5559,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 135,
+            funcId: 164,
             port: port_,
           );
         },
@@ -4589,7 +5593,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 136,
+            funcId: 165,
             port: port_,
           );
         },
@@ -4628,7 +5632,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 137,
+            funcId: 166,
             port: port_,
           );
         },
@@ -4664,7 +5668,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 138,
+            funcId: 167,
             port: port_,
           );
         },
@@ -4685,6 +5689,453 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   );
 
   @override
+  Future<SetlistState> crateApiSetlistAddRequest({
+    required String title,
+    required String artist,
+    required String requester,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(title, serializer);
+          sse_encode_String(artist, serializer);
+          sse_encode_String(requester, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 168,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_setlist_state,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiSetlistAddRequestConstMeta,
+        argValues: [title, artist, requester],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSetlistAddRequestConstMeta => const TaskConstMeta(
+    debugName: "setlist_add_request",
+    argNames: ["title", "artist", "requester"],
+  );
+
+  @override
+  Future<SetlistState> crateApiSetlistClearAll() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 169,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_setlist_state,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiSetlistClearAllConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSetlistClearAllConstMeta =>
+      const TaskConstMeta(debugName: "setlist_clear_all", argNames: []);
+
+  @override
+  Future<SetlistState> crateApiSetlistFinishCurrent() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 170,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_setlist_state,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiSetlistFinishCurrentConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSetlistFinishCurrentConstMeta =>
+      const TaskConstMeta(debugName: "setlist_finish_current", argNames: []);
+
+  @override
+  Future<SetlistState> crateApiSetlistPromoteRequest({required String songId}) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(songId, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 171,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_setlist_state,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiSetlistPromoteRequestConstMeta,
+        argValues: [songId],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSetlistPromoteRequestConstMeta =>
+      const TaskConstMeta(
+        debugName: "setlist_promote_request",
+        argNames: ["songId"],
+      );
+
+  @override
+  Future<SetlistState> crateApiSetlistRemoveRequest({required String songId}) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(songId, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 172,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_setlist_state,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiSetlistRemoveRequestConstMeta,
+        argValues: [songId],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSetlistRemoveRequestConstMeta =>
+      const TaskConstMeta(
+        debugName: "setlist_remove_request",
+        argNames: ["songId"],
+      );
+
+  @override
+  Future<SetlistState> crateApiSetlistRemoveSung({required String songId}) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(songId, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 173,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_setlist_state,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiSetlistRemoveSungConstMeta,
+        argValues: [songId],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSetlistRemoveSungConstMeta => const TaskConstMeta(
+    debugName: "setlist_remove_sung",
+    argNames: ["songId"],
+  );
+
+  @override
+  Future<SetlistState> crateApiSetlistSetCurrentSong({
+    required String title,
+    required String artist,
+    required String requester,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(title, serializer);
+          sse_encode_String(artist, serializer);
+          sse_encode_String(requester, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 174,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_setlist_state,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiSetlistSetCurrentSongConstMeta,
+        argValues: [title, artist, requester],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSetlistSetCurrentSongConstMeta =>
+      const TaskConstMeta(
+        debugName: "setlist_set_current_song",
+        argNames: ["title", "artist", "requester"],
+      );
+
+  @override
+  Future<OwnChannelConfig> crateApiSkipOwnChannelSetup() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 175,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_own_channel_config,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiSkipOwnChannelSetupConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSkipOwnChannelSetupConstMeta =>
+      const TaskConstMeta(debugName: "skip_own_channel_setup", argNames: []);
+
+  @override
+  Future<StageArcadeState> crateApiSpinTopicRoulette() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 176,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_stage_arcade_state,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiSpinTopicRouletteConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiSpinTopicRouletteConstMeta =>
+      const TaskConstMeta(debugName: "spin_topic_roulette", argNames: []);
+
+  @override
+  Future<StageTimerState> crateApiStageTimerAdjustGoal({
+    required PlatformInt64 delta,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_i_64(delta, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 177,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_stage_timer_state,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiStageTimerAdjustGoalConstMeta,
+        argValues: [delta],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiStageTimerAdjustGoalConstMeta =>
+      const TaskConstMeta(
+        debugName: "stage_timer_adjust_goal",
+        argNames: ["delta"],
+      );
+
+  @override
+  Future<StageTimerState> crateApiStageTimerAdjustSeconds({
+    required PlatformInt64 deltaSec,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_i_64(deltaSec, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 178,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_stage_timer_state,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiStageTimerAdjustSecondsConstMeta,
+        argValues: [deltaSec],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiStageTimerAdjustSecondsConstMeta =>
+      const TaskConstMeta(
+        debugName: "stage_timer_adjust_seconds",
+        argNames: ["deltaSec"],
+      );
+
+  @override
+  Future<StageTimerState> crateApiStageTimerNextPomodoro() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 179,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_stage_timer_state,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiStageTimerNextPomodoroConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiStageTimerNextPomodoroConstMeta =>
+      const TaskConstMeta(debugName: "stage_timer_next_pomodoro", argNames: []);
+
+  @override
+  Future<StageTimerState> crateApiStageTimerPause() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 180,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_stage_timer_state,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiStageTimerPauseConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiStageTimerPauseConstMeta =>
+      const TaskConstMeta(debugName: "stage_timer_pause", argNames: []);
+
+  @override
+  Future<StageTimerState> crateApiStageTimerReset() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 181,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_stage_timer_state,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiStageTimerResetConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiStageTimerResetConstMeta =>
+      const TaskConstMeta(debugName: "stage_timer_reset", argNames: []);
+
+  @override
+  Future<StageTimerState> crateApiStageTimerStart() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 182,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_stage_timer_state,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiStageTimerStartConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiStageTimerStartConstMeta =>
+      const TaskConstMeta(debugName: "stage_timer_start", argNames: []);
+
+  @override
   Future<CommentLotteryState> crateApiStartCommentLottery({
     required CommentLotteryConfig config,
   }) {
@@ -4696,7 +6147,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 139,
+            funcId: 183,
             port: port_,
           );
         },
@@ -4727,7 +6178,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 140,
+            funcId: 184,
             port: port_,
           );
         },
@@ -4754,7 +6205,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 141,
+            funcId: 185,
             port: port_,
           );
         },
@@ -4781,7 +6232,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 142,
+            funcId: 186,
             port: port_,
           );
         },
@@ -4800,6 +6251,33 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "stop_comment_lottery", argNames: []);
 
   @override
+  Future<CreditsRollState> crateApiStopCreditsRoll() {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 187,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_credits_roll_state,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiStopCreditsRollConstMeta,
+        argValues: [],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiStopCreditsRollConstMeta =>
+      const TaskConstMeta(debugName: "stop_credits_roll", argNames: []);
+
+  @override
   Future<PollState> crateApiStopPoll() {
     return handler.executeNormal(
       NormalTask(
@@ -4808,7 +6286,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 143,
+            funcId: 188,
             port: port_,
           );
         },
@@ -4838,7 +6316,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
             pdeCallFfi(
               generalizedFrbRustBinding,
               serializer,
-              funcId: 144,
+              funcId: 189,
               port: port_,
             );
           },
@@ -4867,7 +6345,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           return pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 145,
+            funcId: 190,
           )!;
         },
         codec: SseCodec(
@@ -4894,7 +6372,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 146,
+            funcId: 191,
             port: port_,
           );
         },
@@ -4933,7 +6411,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 147,
+            funcId: 192,
             port: port_,
           );
         },
@@ -4971,7 +6449,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 148,
+            funcId: 193,
             port: port_,
           );
         },
@@ -5002,7 +6480,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 149,
+            funcId: 194,
             port: port_,
           );
         },
@@ -5021,6 +6499,36 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       const TaskConstMeta(debugName: "test_obs_rule", argNames: ["ruleId"]);
 
   @override
+  Future<List<String>> crateApiToggleCommentRead({required String commentId}) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(commentId, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 195,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_String,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiToggleCommentReadConstMeta,
+        argValues: [commentId],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiToggleCommentReadConstMeta => const TaskConstMeta(
+    debugName: "toggle_comment_read",
+    argNames: ["commentId"],
+  );
+
+  @override
   Future<List<ConnectionHistoryItem>> crateApiToggleConnectionHistoryFavorite({
     required String id,
     required bool favorite,
@@ -5034,7 +6542,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 150,
+            funcId: 196,
             port: port_,
           );
         },
@@ -5056,6 +6564,34 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<void> crateApiTriggerSoundPad({required String id}) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(id, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 197,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiTriggerSoundPadConstMeta,
+        argValues: [id],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiTriggerSoundPadConstMeta =>
+      const TaskConstMeta(debugName: "trigger_sound_pad", argNames: ["id"]);
+
+  @override
   Future<List<InstalledMod>> crateApiUninstallMod({required String modId}) {
     return handler.executeNormal(
       NormalTask(
@@ -5065,7 +6601,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 151,
+            funcId: 198,
             port: port_,
           );
         },
@@ -5095,7 +6631,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 152,
+            funcId: 199,
             port: port_,
           );
         },
@@ -5115,6 +6651,36 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         debugName: "update_comment_lottery_config",
         argNames: ["config"],
       );
+
+  @override
+  Future<List<SoundPadItem>> crateApiUpsertSoundPad({
+    required SoundPadItem item,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_box_autoadd_sound_pad_item(item, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 200,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_list_sound_pad_item,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiUpsertSoundPadConstMeta,
+        argValues: [item],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiUpsertSoundPadConstMeta =>
+      const TaskConstMeta(debugName: "upsert_sound_pad", argNames: ["item"]);
 
   @protected
   AnyhowException dco_decode_AnyhowException(dynamic raw) {
@@ -5163,11 +6729,32 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  ActiveStreamConnection dco_decode_active_stream_connection(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 11)
+      throw Exception('unexpected arr length: expect 11 but see ${arr.length}');
+    return ActiveStreamConnection(
+      connectionId: dco_decode_String(arr[0]),
+      status: dco_decode_connection_status(arr[1]),
+      platform: dco_decode_platform_kind(arr[2]),
+      mode: dco_decode_connection_mode(arr[3]),
+      streamTitle: dco_decode_String(arr[4]),
+      streamId: dco_decode_String(arr[5]),
+      canPostChat: dco_decode_bool(arr[6]),
+      reconnectAttempt: dco_decode_u_32(arr[7]),
+      errorMessage: dco_decode_opt_String(arr[8]),
+      connectedAtMs: dco_decode_i_64(arr[9]),
+      isOtherChannel: dco_decode_bool(arr[10]),
+    );
+  }
+
+  @protected
   AppEvent dco_decode_app_event(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 25)
-      throw Exception('unexpected arr length: expect 25 but see ${arr.length}');
+    if (arr.length != 33)
+      throw Exception('unexpected arr length: expect 33 but see ${arr.length}');
     return AppEvent(
       kind: dco_decode_app_event_kind(arr[0]),
       comment: dco_decode_opt_box_autoadd_comment_item(arr[1]),
@@ -5194,8 +6781,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       obsWsStatus: dco_decode_opt_box_autoadd_obs_ws_status(arr[20]),
       profiles: dco_decode_opt_list_stream_profile_summary(arr[21]),
       mods: dco_decode_opt_list_installed_mod(arr[22]),
-      noticeLevel: dco_decode_opt_String(arr[23]),
-      noticeMessage: dco_decode_opt_String(arr[24]),
+      onAirTicker: dco_decode_opt_box_autoadd_on_air_ticker_config(arr[23]),
+      stageTimer: dco_decode_opt_box_autoadd_stage_timer_state(arr[24]),
+      soundPads: dco_decode_opt_list_sound_pad_item(arr[25]),
+      creditsRoll: dco_decode_opt_box_autoadd_credits_roll_state(arr[26]),
+      setlist: dco_decode_opt_box_autoadd_setlist_state(arr[27]),
+      stageArcade: dco_decode_opt_box_autoadd_stage_arcade_state(arr[28]),
+      readCommentIds: dco_decode_opt_list_String(arr[29]),
+      activeConnections: dco_decode_opt_list_active_stream_connection(arr[30]),
+      noticeLevel: dco_decode_opt_String(arr[31]),
+      noticeMessage: dco_decode_opt_String(arr[32]),
     );
   }
 
@@ -5277,6 +6872,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ConnectionStateDto dco_decode_box_autoadd_connection_state_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_connection_state_dto(raw);
+  }
+
+  @protected
+  CreditsRollState dco_decode_box_autoadd_credits_roll_state(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_credits_roll_state(raw);
   }
 
   @protected
@@ -5372,6 +6973,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  OnAirTickerConfig dco_decode_box_autoadd_on_air_ticker_config(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_on_air_ticker_config(raw);
+  }
+
+  @protected
   OverlayConfig dco_decode_box_autoadd_overlay_config(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_overlay_config(raw);
@@ -5420,9 +7027,45 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  RouletteSpinResult dco_decode_box_autoadd_roulette_spin_result(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_roulette_spin_result(raw);
+  }
+
+  @protected
   SavedChannelItem dco_decode_box_autoadd_saved_channel_item(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_saved_channel_item(raw);
+  }
+
+  @protected
+  SetlistSong dco_decode_box_autoadd_setlist_song(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_setlist_song(raw);
+  }
+
+  @protected
+  SetlistState dco_decode_box_autoadd_setlist_state(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_setlist_state(raw);
+  }
+
+  @protected
+  SoundPadItem dco_decode_box_autoadd_sound_pad_item(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_sound_pad_item(raw);
+  }
+
+  @protected
+  StageArcadeState dco_decode_box_autoadd_stage_arcade_state(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_stage_arcade_state(raw);
+  }
+
+  @protected
+  StageTimerState dco_decode_box_autoadd_stage_timer_state(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_stage_timer_state(raw);
   }
 
   @protected
@@ -5459,8 +7102,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   CommentItem dco_decode_comment_item(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 24)
-      throw Exception('unexpected arr length: expect 24 but see ${arr.length}');
+    if (arr.length != 25)
+      throw Exception('unexpected arr length: expect 25 but see ${arr.length}');
     return CommentItem(
       id: dco_decode_String(arr[0]),
       sessionId: dco_decode_String(arr[1]),
@@ -5486,6 +7129,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       eventKind: dco_decode_opt_box_autoadd_monetization_event_kind(arr[21]),
       amountDisplay: dco_decode_opt_String(arr[22]),
       eventAccentColor: dco_decode_opt_String(arr[23]),
+      fromOtherChannel: dco_decode_bool(arr[24]),
     );
   }
 
@@ -5589,6 +7233,40 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ConnectionStatus dco_decode_connection_status(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return ConnectionStatus.values[raw as int];
+  }
+
+  @protected
+  CreditsRollState dco_decode_credits_roll_state(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 12)
+      throw Exception('unexpected arr length: expect 12 but see ${arr.length}');
+    return CreditsRollState(
+      title: dco_decode_String(arr[0]),
+      subtitle: dco_decode_String(arr[1]),
+      hostName: dco_decode_String(arr[2]),
+      endingMessage: dco_decode_String(arr[3]),
+      scrollDurationSec: dco_decode_u_32(arr[4]),
+      isPlaying: dco_decode_bool(arr[5]),
+      playbackSeq: dco_decode_u_64(arr[6]),
+      includeSuperchat: dco_decode_bool(arr[7]),
+      includeMembers: dco_decode_bool(arr[8]),
+      includeFirstTime: dco_decode_bool(arr[9]),
+      includeCommenters: dco_decode_bool(arr[10]),
+      sections: dco_decode_list_credits_section(arr[11]),
+    );
+  }
+
+  @protected
+  CreditsSection dco_decode_credits_section(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 2)
+      throw Exception('unexpected arr length: expect 2 but see ${arr.length}');
+    return CreditsSection(
+      heading: dco_decode_String(arr[0]),
+      entries: dco_decode_list_String(arr[1]),
+    );
   }
 
   @protected
@@ -5793,6 +7471,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<ActiveStreamConnection> dco_decode_list_active_stream_connection(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>)
+        .map(dco_decode_active_stream_connection)
+        .toList();
+  }
+
+  @protected
   List<bool> dco_decode_list_bool(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>).map(dco_decode_bool).toList();
@@ -5820,6 +7508,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     return (raw as List<dynamic>)
         .map(dco_decode_connection_history_item)
         .toList();
+  }
+
+  @protected
+  List<CreditsSection> dco_decode_list_credits_section(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_credits_section).toList();
   }
 
   @protected
@@ -5868,6 +7562,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   List<MessageRun> dco_decode_list_message_run(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>).map(dco_decode_message_run).toList();
+  }
+
+  @protected
+  List<MiniGameResult> dco_decode_list_mini_game_result(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_mini_game_result).toList();
   }
 
   @protected
@@ -5999,6 +7699,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   List<SavedChannelItem> dco_decode_list_saved_channel_item(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>).map(dco_decode_saved_channel_item).toList();
+  }
+
+  @protected
+  List<SetlistSong> dco_decode_list_setlist_song(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_setlist_song).toList();
+  }
+
+  @protected
+  List<SoundPadItem> dco_decode_list_sound_pad_item(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_sound_pad_item).toList();
   }
 
   @protected
@@ -6222,6 +7934,24 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   MessageRunKind dco_decode_message_run_kind(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return MessageRunKind.values[raw as int];
+  }
+
+  @protected
+  MiniGameResult dco_decode_mini_game_result(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 8)
+      throw Exception('unexpected arr length: expect 8 but see ${arr.length}');
+    return MiniGameResult(
+      id: dco_decode_String(arr[0]),
+      gameKind: dco_decode_String(arr[1]),
+      userName: dco_decode_String(arr[2]),
+      userIconUrl: dco_decode_String(arr[3]),
+      headline: dco_decode_String(arr[4]),
+      detail: dco_decode_String(arr[5]),
+      accentColor: dco_decode_String(arr[6]),
+      createdAtMs: dco_decode_i_64(arr[7]),
+    );
   }
 
   @protected
@@ -6488,6 +8218,26 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  OnAirTickerConfig dco_decode_on_air_ticker_config(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 10)
+      throw Exception('unexpected arr length: expect 10 but see ${arr.length}');
+    return OnAirTickerConfig(
+      statusLabel: dco_decode_String(arr[0]),
+      statusSublabel: dco_decode_String(arr[1]),
+      statusColor: dco_decode_String(arr[2]),
+      showClock: dco_decode_bool(arr[3]),
+      showElapsed: dco_decode_bool(arr[4]),
+      elapsedStartedAtMs: dco_decode_opt_box_autoadd_i_64(arr[5]),
+      showTickerBar: dco_decode_bool(arr[6]),
+      tickerItems: dco_decode_list_String(arr[7]),
+      tickerSpeedSec: dco_decode_u_32(arr[8]),
+      accentColor: dco_decode_String(arr[9]),
+    );
+  }
+
+  @protected
   String? dco_decode_opt_String(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_String(raw);
@@ -6517,6 +8267,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     return raw == null
         ? null
         : dco_decode_box_autoadd_connection_state_dto(raw);
+  }
+
+  @protected
+  CreditsRollState? dco_decode_opt_box_autoadd_credits_roll_state(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_credits_roll_state(raw);
   }
 
   @protected
@@ -6588,6 +8344,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  OnAirTickerConfig? dco_decode_opt_box_autoadd_on_air_ticker_config(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null
+        ? null
+        : dco_decode_box_autoadd_on_air_ticker_config(raw);
+  }
+
+  @protected
   OverlayConfig? dco_decode_opt_box_autoadd_overlay_config(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_box_autoadd_overlay_config(raw);
@@ -6622,6 +8388,40 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  RouletteSpinResult? dco_decode_opt_box_autoadd_roulette_spin_result(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null
+        ? null
+        : dco_decode_box_autoadd_roulette_spin_result(raw);
+  }
+
+  @protected
+  SetlistSong? dco_decode_opt_box_autoadd_setlist_song(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_setlist_song(raw);
+  }
+
+  @protected
+  SetlistState? dco_decode_opt_box_autoadd_setlist_state(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_setlist_state(raw);
+  }
+
+  @protected
+  StageArcadeState? dco_decode_opt_box_autoadd_stage_arcade_state(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_stage_arcade_state(raw);
+  }
+
+  @protected
+  StageTimerState? dco_decode_opt_box_autoadd_stage_timer_state(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_stage_timer_state(raw);
+  }
+
+  @protected
   int? dco_decode_opt_box_autoadd_u_32(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_box_autoadd_u_32(raw);
@@ -6637,6 +8437,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   List<String>? dco_decode_opt_list_String(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_list_String(raw);
+  }
+
+  @protected
+  List<ActiveStreamConnection>? dco_decode_opt_list_active_stream_connection(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_list_active_stream_connection(raw);
   }
 
   @protected
@@ -6678,6 +8486,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<SoundPadItem>? dco_decode_opt_list_sound_pad_item(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_list_sound_pad_item(raw);
+  }
+
+  @protected
   List<StreamProfileSummary>? dco_decode_opt_list_stream_profile_summary(
     dynamic raw,
   ) {
@@ -6715,8 +8529,8 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   OverlayConfig dco_decode_overlay_config(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 44)
-      throw Exception('unexpected arr length: expect 44 but see ${arr.length}');
+    if (arr.length != 47)
+      throw Exception('unexpected arr length: expect 47 but see ${arr.length}');
     return OverlayConfig(
       port: dco_decode_u_16(arr[0]),
       commentFontSize: dco_decode_u_32(arr[1]),
@@ -6762,6 +8576,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       queueCustomCss: dco_decode_String(arr[41]),
       mediaCustomCss: dco_decode_String(arr[42]),
       visualStyles: dco_decode_Map_String_overlay_visual_style_None(arr[43]),
+      commentDisplayMode: dco_decode_String(arr[44]),
+      commentAvatarFrame: dco_decode_String(arr[45]),
+      showPlatformBadges: dco_decode_bool(arr[46]),
     );
   }
 
@@ -6806,6 +8623,22 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       cardShadow: dco_decode_String(arr[31]),
       paddingScale: dco_decode_String(arr[32]),
       entranceAnimation: dco_decode_String(arr[33]),
+    );
+  }
+
+  @protected
+  OwnChannelConfig dco_decode_own_channel_config(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 6)
+      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
+    return OwnChannelConfig(
+      youtubeInput: dco_decode_String(arr[0]),
+      youtubeChannelId: dco_decode_String(arr[1]),
+      twitchLogin: dco_decode_String(arr[2]),
+      niconicoId: dco_decode_String(arr[3]),
+      twitcastingUserId: dco_decode_String(arr[4]),
+      setupPrompted: dco_decode_bool(arr[5]),
     );
   }
 
@@ -7090,6 +8923,21 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  RouletteSpinResult dco_decode_roulette_spin_result(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 5)
+      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
+    return RouletteSpinResult(
+      spinId: dco_decode_u_64(arr[0]),
+      winner: dco_decode_String(arr[1]),
+      winnerIndex: dco_decode_u_32(arr[2]),
+      itemsSnapshot: dco_decode_list_String(arr[3]),
+      spunAtMs: dco_decode_i_64(arr[4]),
+    );
+  }
+
+  @protected
   SavedChannelItem dco_decode_saved_channel_item(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
@@ -7101,6 +8949,109 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       channelInput: dco_decode_String(arr[2]),
       lastVideoId: dco_decode_String(arr[3]),
       lastCheckedMs: dco_decode_i_64(arr[4]),
+    );
+  }
+
+  @protected
+  SetlistSong dco_decode_setlist_song(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 5)
+      throw Exception('unexpected arr length: expect 5 but see ${arr.length}');
+    return SetlistSong(
+      id: dco_decode_String(arr[0]),
+      title: dco_decode_String(arr[1]),
+      artist: dco_decode_String(arr[2]),
+      requester: dco_decode_String(arr[3]),
+      addedAtMs: dco_decode_i_64(arr[4]),
+    );
+  }
+
+  @protected
+  SetlistState dco_decode_setlist_state(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 9)
+      throw Exception('unexpected arr length: expect 9 but see ${arr.length}');
+    return SetlistState(
+      boardTitle: dco_decode_String(arr[0]),
+      currentSong: dco_decode_opt_box_autoadd_setlist_song(arr[1]),
+      sungSongs: dco_decode_list_setlist_song(arr[2]),
+      requests: dco_decode_list_setlist_song(arr[3]),
+      acceptChatRequests: dco_decode_bool(arr[4]),
+      requestPrefix: dco_decode_String(arr[5]),
+      maxRequests: dco_decode_u_32(arr[6]),
+      showRequestsOnOverlay: dco_decode_bool(arr[7]),
+      accentColor: dco_decode_String(arr[8]),
+    );
+  }
+
+  @protected
+  SoundPadItem dco_decode_sound_pad_item(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 7)
+      throw Exception('unexpected arr length: expect 7 but see ${arr.length}');
+    return SoundPadItem(
+      id: dco_decode_String(arr[0]),
+      name: dco_decode_String(arr[1]),
+      storedFileName: dco_decode_String(arr[2]),
+      originalFileName: dco_decode_String(arr[3]),
+      volume: dco_decode_u_32(arr[4]),
+      color: dco_decode_String(arr[5]),
+      category: dco_decode_String(arr[6]),
+    );
+  }
+
+  @protected
+  StageArcadeState dco_decode_stage_arcade_state(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 9)
+      throw Exception('unexpected arr length: expect 9 but see ${arr.length}');
+    return StageArcadeState(
+      rouletteTitle: dco_decode_String(arr[0]),
+      rouletteItems: dco_decode_list_String(arr[1]),
+      lastRoulette: dco_decode_opt_box_autoadd_roulette_spin_result(arr[2]),
+      minigameEnabled: dco_decode_bool(arr[3]),
+      allowOmikuji: dco_decode_bool(arr[4]),
+      allowDice: dco_decode_bool(arr[5]),
+      allowJanken: dco_decode_bool(arr[6]),
+      cooldownSec: dco_decode_u_32(arr[7]),
+      recentResults: dco_decode_list_mini_game_result(arr[8]),
+    );
+  }
+
+  @protected
+  StageTimerMode dco_decode_stage_timer_mode(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return StageTimerMode.values[raw as int];
+  }
+
+  @protected
+  StageTimerState dco_decode_stage_timer_state(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 17)
+      throw Exception('unexpected arr length: expect 17 but see ${arr.length}');
+    return StageTimerState(
+      mode: dco_decode_stage_timer_mode(arr[0]),
+      label: dco_decode_String(arr[1]),
+      isRunning: dco_decode_bool(arr[2]),
+      startedAtMs: dco_decode_opt_box_autoadd_i_64(arr[3]),
+      accumulatedMs: dco_decode_i_64(arr[4]),
+      targetDurationSec: dco_decode_u_64(arr[5]),
+      pomodoroWorkMin: dco_decode_u_32(arr[6]),
+      pomodoroBreakMin: dco_decode_u_32(arr[7]),
+      pomodoroIsBreak: dco_decode_bool(arr[8]),
+      pomodoroCycle: dco_decode_u_32(arr[9]),
+      goalEnabled: dco_decode_bool(arr[10]),
+      goalLabel: dco_decode_String(arr[11]),
+      goalCurrent: dco_decode_i_64(arr[12]),
+      goalTarget: dco_decode_i_64(arr[13]),
+      goalUnit: dco_decode_String(arr[14]),
+      goalAutoLink: dco_decode_String(arr[15]),
+      accentColor: dco_decode_String(arr[16]),
     );
   }
 
@@ -7137,6 +9088,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       firstTimeUsers: dco_decode_u_64(arr[8]),
       monetizationCount: dco_decode_u_64(arr[9]),
     );
+  }
+
+  @protected
+  TwitCastingAuthStatus dco_decode_twit_casting_auth_status(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 1)
+      throw Exception('unexpected arr length: expect 1 but see ${arr.length}');
+    return TwitCastingAuthStatus(hasAccessToken: dco_decode_bool(arr[0]));
   }
 
   @protected
@@ -7347,6 +9307,37 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  ActiveStreamConnection sse_decode_active_stream_connection(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_connectionId = sse_decode_String(deserializer);
+    var var_status = sse_decode_connection_status(deserializer);
+    var var_platform = sse_decode_platform_kind(deserializer);
+    var var_mode = sse_decode_connection_mode(deserializer);
+    var var_streamTitle = sse_decode_String(deserializer);
+    var var_streamId = sse_decode_String(deserializer);
+    var var_canPostChat = sse_decode_bool(deserializer);
+    var var_reconnectAttempt = sse_decode_u_32(deserializer);
+    var var_errorMessage = sse_decode_opt_String(deserializer);
+    var var_connectedAtMs = sse_decode_i_64(deserializer);
+    var var_isOtherChannel = sse_decode_bool(deserializer);
+    return ActiveStreamConnection(
+      connectionId: var_connectionId,
+      status: var_status,
+      platform: var_platform,
+      mode: var_mode,
+      streamTitle: var_streamTitle,
+      streamId: var_streamId,
+      canPostChat: var_canPostChat,
+      reconnectAttempt: var_reconnectAttempt,
+      errorMessage: var_errorMessage,
+      connectedAtMs: var_connectedAtMs,
+      isOtherChannel: var_isOtherChannel,
+    );
+  }
+
+  @protected
   AppEvent sse_decode_app_event(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_kind = sse_decode_app_event_kind(deserializer);
@@ -7393,6 +9384,24 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     );
     var var_profiles = sse_decode_opt_list_stream_profile_summary(deserializer);
     var var_mods = sse_decode_opt_list_installed_mod(deserializer);
+    var var_onAirTicker = sse_decode_opt_box_autoadd_on_air_ticker_config(
+      deserializer,
+    );
+    var var_stageTimer = sse_decode_opt_box_autoadd_stage_timer_state(
+      deserializer,
+    );
+    var var_soundPads = sse_decode_opt_list_sound_pad_item(deserializer);
+    var var_creditsRoll = sse_decode_opt_box_autoadd_credits_roll_state(
+      deserializer,
+    );
+    var var_setlist = sse_decode_opt_box_autoadd_setlist_state(deserializer);
+    var var_stageArcade = sse_decode_opt_box_autoadd_stage_arcade_state(
+      deserializer,
+    );
+    var var_readCommentIds = sse_decode_opt_list_String(deserializer);
+    var var_activeConnections = sse_decode_opt_list_active_stream_connection(
+      deserializer,
+    );
     var var_noticeLevel = sse_decode_opt_String(deserializer);
     var var_noticeMessage = sse_decode_opt_String(deserializer);
     return AppEvent(
@@ -7419,6 +9428,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       obsWsStatus: var_obsWsStatus,
       profiles: var_profiles,
       mods: var_mods,
+      onAirTicker: var_onAirTicker,
+      stageTimer: var_stageTimer,
+      soundPads: var_soundPads,
+      creditsRoll: var_creditsRoll,
+      setlist: var_setlist,
+      stageArcade: var_stageArcade,
+      readCommentIds: var_readCommentIds,
+      activeConnections: var_activeConnections,
       noticeLevel: var_noticeLevel,
       noticeMessage: var_noticeMessage,
     );
@@ -7517,6 +9534,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return (sse_decode_connection_state_dto(deserializer));
+  }
+
+  @protected
+  CreditsRollState sse_decode_box_autoadd_credits_roll_state(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_credits_roll_state(deserializer));
   }
 
   @protected
@@ -7626,6 +9651,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  OnAirTickerConfig sse_decode_box_autoadd_on_air_ticker_config(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_on_air_ticker_config(deserializer));
+  }
+
+  @protected
   OverlayConfig sse_decode_box_autoadd_overlay_config(
     SseDeserializer deserializer,
   ) {
@@ -7684,11 +9717,59 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  RouletteSpinResult sse_decode_box_autoadd_roulette_spin_result(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_roulette_spin_result(deserializer));
+  }
+
+  @protected
   SavedChannelItem sse_decode_box_autoadd_saved_channel_item(
     SseDeserializer deserializer,
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return (sse_decode_saved_channel_item(deserializer));
+  }
+
+  @protected
+  SetlistSong sse_decode_box_autoadd_setlist_song(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_setlist_song(deserializer));
+  }
+
+  @protected
+  SetlistState sse_decode_box_autoadd_setlist_state(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_setlist_state(deserializer));
+  }
+
+  @protected
+  SoundPadItem sse_decode_box_autoadd_sound_pad_item(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_sound_pad_item(deserializer));
+  }
+
+  @protected
+  StageArcadeState sse_decode_box_autoadd_stage_arcade_state(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_stage_arcade_state(deserializer));
+  }
+
+  @protected
+  StageTimerState sse_decode_box_autoadd_stage_timer_state(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_stage_timer_state(deserializer));
   }
 
   @protected
@@ -7756,6 +9837,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     );
     var var_amountDisplay = sse_decode_opt_String(deserializer);
     var var_eventAccentColor = sse_decode_opt_String(deserializer);
+    var var_fromOtherChannel = sse_decode_bool(deserializer);
     return CommentItem(
       id: var_id,
       sessionId: var_sessionId,
@@ -7781,6 +9863,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       eventKind: var_eventKind,
       amountDisplay: var_amountDisplay,
       eventAccentColor: var_eventAccentColor,
+      fromOtherChannel: var_fromOtherChannel,
     );
   }
 
@@ -7923,6 +10006,45 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var inner = sse_decode_i_32(deserializer);
     return ConnectionStatus.values[inner];
+  }
+
+  @protected
+  CreditsRollState sse_decode_credits_roll_state(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_title = sse_decode_String(deserializer);
+    var var_subtitle = sse_decode_String(deserializer);
+    var var_hostName = sse_decode_String(deserializer);
+    var var_endingMessage = sse_decode_String(deserializer);
+    var var_scrollDurationSec = sse_decode_u_32(deserializer);
+    var var_isPlaying = sse_decode_bool(deserializer);
+    var var_playbackSeq = sse_decode_u_64(deserializer);
+    var var_includeSuperchat = sse_decode_bool(deserializer);
+    var var_includeMembers = sse_decode_bool(deserializer);
+    var var_includeFirstTime = sse_decode_bool(deserializer);
+    var var_includeCommenters = sse_decode_bool(deserializer);
+    var var_sections = sse_decode_list_credits_section(deserializer);
+    return CreditsRollState(
+      title: var_title,
+      subtitle: var_subtitle,
+      hostName: var_hostName,
+      endingMessage: var_endingMessage,
+      scrollDurationSec: var_scrollDurationSec,
+      isPlaying: var_isPlaying,
+      playbackSeq: var_playbackSeq,
+      includeSuperchat: var_includeSuperchat,
+      includeMembers: var_includeMembers,
+      includeFirstTime: var_includeFirstTime,
+      includeCommenters: var_includeCommenters,
+      sections: var_sections,
+    );
+  }
+
+  @protected
+  CreditsSection sse_decode_credits_section(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_heading = sse_decode_String(deserializer);
+    var var_entries = sse_decode_list_String(deserializer);
+    return CreditsSection(heading: var_heading, entries: var_entries);
   }
 
   @protected
@@ -8205,6 +10327,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  List<ActiveStreamConnection> sse_decode_list_active_stream_connection(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <ActiveStreamConnection>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_active_stream_connection(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
   List<bool> sse_decode_list_bool(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
 
@@ -8252,6 +10388,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var ans_ = <ConnectionHistoryItem>[];
     for (var idx_ = 0; idx_ < len_; ++idx_) {
       ans_.add(sse_decode_connection_history_item(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<CreditsSection> sse_decode_list_credits_section(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <CreditsSection>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_credits_section(deserializer));
     }
     return ans_;
   }
@@ -8362,6 +10512,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var ans_ = <MessageRun>[];
     for (var idx_ = 0; idx_ < len_; ++idx_) {
       ans_.add(sse_decode_message_run(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<MiniGameResult> sse_decode_list_mini_game_result(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <MiniGameResult>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_mini_game_result(deserializer));
     }
     return ans_;
   }
@@ -8616,6 +10780,32 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var ans_ = <SavedChannelItem>[];
     for (var idx_ = 0; idx_ < len_; ++idx_) {
       ans_.add(sse_decode_saved_channel_item(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<SetlistSong> sse_decode_list_setlist_song(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <SetlistSong>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_setlist_song(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<SoundPadItem> sse_decode_list_sound_pad_item(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <SoundPadItem>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_sound_pad_item(deserializer));
     }
     return ans_;
   }
@@ -8943,6 +11133,29 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var inner = sse_decode_i_32(deserializer);
     return MessageRunKind.values[inner];
+  }
+
+  @protected
+  MiniGameResult sse_decode_mini_game_result(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_id = sse_decode_String(deserializer);
+    var var_gameKind = sse_decode_String(deserializer);
+    var var_userName = sse_decode_String(deserializer);
+    var var_userIconUrl = sse_decode_String(deserializer);
+    var var_headline = sse_decode_String(deserializer);
+    var var_detail = sse_decode_String(deserializer);
+    var var_accentColor = sse_decode_String(deserializer);
+    var var_createdAtMs = sse_decode_i_64(deserializer);
+    return MiniGameResult(
+      id: var_id,
+      gameKind: var_gameKind,
+      userName: var_userName,
+      userIconUrl: var_userIconUrl,
+      headline: var_headline,
+      detail: var_detail,
+      accentColor: var_accentColor,
+      createdAtMs: var_createdAtMs,
+    );
   }
 
   @protected
@@ -9305,6 +11518,35 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  OnAirTickerConfig sse_decode_on_air_ticker_config(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_statusLabel = sse_decode_String(deserializer);
+    var var_statusSublabel = sse_decode_String(deserializer);
+    var var_statusColor = sse_decode_String(deserializer);
+    var var_showClock = sse_decode_bool(deserializer);
+    var var_showElapsed = sse_decode_bool(deserializer);
+    var var_elapsedStartedAtMs = sse_decode_opt_box_autoadd_i_64(deserializer);
+    var var_showTickerBar = sse_decode_bool(deserializer);
+    var var_tickerItems = sse_decode_list_String(deserializer);
+    var var_tickerSpeedSec = sse_decode_u_32(deserializer);
+    var var_accentColor = sse_decode_String(deserializer);
+    return OnAirTickerConfig(
+      statusLabel: var_statusLabel,
+      statusSublabel: var_statusSublabel,
+      statusColor: var_statusColor,
+      showClock: var_showClock,
+      showElapsed: var_showElapsed,
+      elapsedStartedAtMs: var_elapsedStartedAtMs,
+      showTickerBar: var_showTickerBar,
+      tickerItems: var_tickerItems,
+      tickerSpeedSec: var_tickerSpeedSec,
+      accentColor: var_accentColor,
+    );
+  }
+
+  @protected
   String? sse_decode_opt_String(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
 
@@ -9349,6 +11591,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
     if (sse_decode_bool(deserializer)) {
       return (sse_decode_box_autoadd_connection_state_dto(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
+  CreditsRollState? sse_decode_opt_box_autoadd_credits_roll_state(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_credits_roll_state(deserializer));
     } else {
       return null;
     }
@@ -9468,6 +11723,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  OnAirTickerConfig? sse_decode_opt_box_autoadd_on_air_ticker_config(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_on_air_ticker_config(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
   OverlayConfig? sse_decode_opt_box_autoadd_overlay_config(
     SseDeserializer deserializer,
   ) {
@@ -9533,6 +11801,71 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  RouletteSpinResult? sse_decode_opt_box_autoadd_roulette_spin_result(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_roulette_spin_result(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
+  SetlistSong? sse_decode_opt_box_autoadd_setlist_song(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_setlist_song(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
+  SetlistState? sse_decode_opt_box_autoadd_setlist_state(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_setlist_state(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
+  StageArcadeState? sse_decode_opt_box_autoadd_stage_arcade_state(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_stage_arcade_state(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
+  StageTimerState? sse_decode_opt_box_autoadd_stage_timer_state(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_stage_timer_state(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
   int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
 
@@ -9560,6 +11893,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
     if (sse_decode_bool(deserializer)) {
       return (sse_decode_list_String(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
+  List<ActiveStreamConnection>? sse_decode_opt_list_active_stream_connection(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_list_active_stream_connection(deserializer));
     } else {
       return null;
     }
@@ -9638,6 +11984,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
     if (sse_decode_bool(deserializer)) {
       return (sse_decode_list_ng_word_rule(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
+  List<SoundPadItem>? sse_decode_opt_list_sound_pad_item(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_list_sound_pad_item(deserializer));
     } else {
       return null;
     }
@@ -9743,6 +12102,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_visualStyles = sse_decode_Map_String_overlay_visual_style_None(
       deserializer,
     );
+    var var_commentDisplayMode = sse_decode_String(deserializer);
+    var var_commentAvatarFrame = sse_decode_String(deserializer);
+    var var_showPlatformBadges = sse_decode_bool(deserializer);
     return OverlayConfig(
       port: var_port,
       commentFontSize: var_commentFontSize,
@@ -9788,6 +12150,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       queueCustomCss: var_queueCustomCss,
       mediaCustomCss: var_mediaCustomCss,
       visualStyles: var_visualStyles,
+      commentDisplayMode: var_commentDisplayMode,
+      commentAvatarFrame: var_commentAvatarFrame,
+      showPlatformBadges: var_showPlatformBadges,
     );
   }
 
@@ -9865,6 +12230,25 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       cardShadow: var_cardShadow,
       paddingScale: var_paddingScale,
       entranceAnimation: var_entranceAnimation,
+    );
+  }
+
+  @protected
+  OwnChannelConfig sse_decode_own_channel_config(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_youtubeInput = sse_decode_String(deserializer);
+    var var_youtubeChannelId = sse_decode_String(deserializer);
+    var var_twitchLogin = sse_decode_String(deserializer);
+    var var_niconicoId = sse_decode_String(deserializer);
+    var var_twitcastingUserId = sse_decode_String(deserializer);
+    var var_setupPrompted = sse_decode_bool(deserializer);
+    return OwnChannelConfig(
+      youtubeInput: var_youtubeInput,
+      youtubeChannelId: var_youtubeChannelId,
+      twitchLogin: var_twitchLogin,
+      niconicoId: var_niconicoId,
+      twitcastingUserId: var_twitcastingUserId,
+      setupPrompted: var_setupPrompted,
     );
   }
 
@@ -10180,6 +12564,25 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  RouletteSpinResult sse_decode_roulette_spin_result(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_spinId = sse_decode_u_64(deserializer);
+    var var_winner = sse_decode_String(deserializer);
+    var var_winnerIndex = sse_decode_u_32(deserializer);
+    var var_itemsSnapshot = sse_decode_list_String(deserializer);
+    var var_spunAtMs = sse_decode_i_64(deserializer);
+    return RouletteSpinResult(
+      spinId: var_spinId,
+      winner: var_winner,
+      winnerIndex: var_winnerIndex,
+      itemsSnapshot: var_itemsSnapshot,
+      spunAtMs: var_spunAtMs,
+    );
+  }
+
+  @protected
   SavedChannelItem sse_decode_saved_channel_item(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_id = sse_decode_String(deserializer);
@@ -10193,6 +12596,144 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       channelInput: var_channelInput,
       lastVideoId: var_lastVideoId,
       lastCheckedMs: var_lastCheckedMs,
+    );
+  }
+
+  @protected
+  SetlistSong sse_decode_setlist_song(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_id = sse_decode_String(deserializer);
+    var var_title = sse_decode_String(deserializer);
+    var var_artist = sse_decode_String(deserializer);
+    var var_requester = sse_decode_String(deserializer);
+    var var_addedAtMs = sse_decode_i_64(deserializer);
+    return SetlistSong(
+      id: var_id,
+      title: var_title,
+      artist: var_artist,
+      requester: var_requester,
+      addedAtMs: var_addedAtMs,
+    );
+  }
+
+  @protected
+  SetlistState sse_decode_setlist_state(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_boardTitle = sse_decode_String(deserializer);
+    var var_currentSong = sse_decode_opt_box_autoadd_setlist_song(deserializer);
+    var var_sungSongs = sse_decode_list_setlist_song(deserializer);
+    var var_requests = sse_decode_list_setlist_song(deserializer);
+    var var_acceptChatRequests = sse_decode_bool(deserializer);
+    var var_requestPrefix = sse_decode_String(deserializer);
+    var var_maxRequests = sse_decode_u_32(deserializer);
+    var var_showRequestsOnOverlay = sse_decode_bool(deserializer);
+    var var_accentColor = sse_decode_String(deserializer);
+    return SetlistState(
+      boardTitle: var_boardTitle,
+      currentSong: var_currentSong,
+      sungSongs: var_sungSongs,
+      requests: var_requests,
+      acceptChatRequests: var_acceptChatRequests,
+      requestPrefix: var_requestPrefix,
+      maxRequests: var_maxRequests,
+      showRequestsOnOverlay: var_showRequestsOnOverlay,
+      accentColor: var_accentColor,
+    );
+  }
+
+  @protected
+  SoundPadItem sse_decode_sound_pad_item(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_id = sse_decode_String(deserializer);
+    var var_name = sse_decode_String(deserializer);
+    var var_storedFileName = sse_decode_String(deserializer);
+    var var_originalFileName = sse_decode_String(deserializer);
+    var var_volume = sse_decode_u_32(deserializer);
+    var var_color = sse_decode_String(deserializer);
+    var var_category = sse_decode_String(deserializer);
+    return SoundPadItem(
+      id: var_id,
+      name: var_name,
+      storedFileName: var_storedFileName,
+      originalFileName: var_originalFileName,
+      volume: var_volume,
+      color: var_color,
+      category: var_category,
+    );
+  }
+
+  @protected
+  StageArcadeState sse_decode_stage_arcade_state(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_rouletteTitle = sse_decode_String(deserializer);
+    var var_rouletteItems = sse_decode_list_String(deserializer);
+    var var_lastRoulette = sse_decode_opt_box_autoadd_roulette_spin_result(
+      deserializer,
+    );
+    var var_minigameEnabled = sse_decode_bool(deserializer);
+    var var_allowOmikuji = sse_decode_bool(deserializer);
+    var var_allowDice = sse_decode_bool(deserializer);
+    var var_allowJanken = sse_decode_bool(deserializer);
+    var var_cooldownSec = sse_decode_u_32(deserializer);
+    var var_recentResults = sse_decode_list_mini_game_result(deserializer);
+    return StageArcadeState(
+      rouletteTitle: var_rouletteTitle,
+      rouletteItems: var_rouletteItems,
+      lastRoulette: var_lastRoulette,
+      minigameEnabled: var_minigameEnabled,
+      allowOmikuji: var_allowOmikuji,
+      allowDice: var_allowDice,
+      allowJanken: var_allowJanken,
+      cooldownSec: var_cooldownSec,
+      recentResults: var_recentResults,
+    );
+  }
+
+  @protected
+  StageTimerMode sse_decode_stage_timer_mode(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var inner = sse_decode_i_32(deserializer);
+    return StageTimerMode.values[inner];
+  }
+
+  @protected
+  StageTimerState sse_decode_stage_timer_state(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_mode = sse_decode_stage_timer_mode(deserializer);
+    var var_label = sse_decode_String(deserializer);
+    var var_isRunning = sse_decode_bool(deserializer);
+    var var_startedAtMs = sse_decode_opt_box_autoadd_i_64(deserializer);
+    var var_accumulatedMs = sse_decode_i_64(deserializer);
+    var var_targetDurationSec = sse_decode_u_64(deserializer);
+    var var_pomodoroWorkMin = sse_decode_u_32(deserializer);
+    var var_pomodoroBreakMin = sse_decode_u_32(deserializer);
+    var var_pomodoroIsBreak = sse_decode_bool(deserializer);
+    var var_pomodoroCycle = sse_decode_u_32(deserializer);
+    var var_goalEnabled = sse_decode_bool(deserializer);
+    var var_goalLabel = sse_decode_String(deserializer);
+    var var_goalCurrent = sse_decode_i_64(deserializer);
+    var var_goalTarget = sse_decode_i_64(deserializer);
+    var var_goalUnit = sse_decode_String(deserializer);
+    var var_goalAutoLink = sse_decode_String(deserializer);
+    var var_accentColor = sse_decode_String(deserializer);
+    return StageTimerState(
+      mode: var_mode,
+      label: var_label,
+      isRunning: var_isRunning,
+      startedAtMs: var_startedAtMs,
+      accumulatedMs: var_accumulatedMs,
+      targetDurationSec: var_targetDurationSec,
+      pomodoroWorkMin: var_pomodoroWorkMin,
+      pomodoroBreakMin: var_pomodoroBreakMin,
+      pomodoroIsBreak: var_pomodoroIsBreak,
+      pomodoroCycle: var_pomodoroCycle,
+      goalEnabled: var_goalEnabled,
+      goalLabel: var_goalLabel,
+      goalCurrent: var_goalCurrent,
+      goalTarget: var_goalTarget,
+      goalUnit: var_goalUnit,
+      goalAutoLink: var_goalAutoLink,
+      accentColor: var_accentColor,
     );
   }
 
@@ -10242,6 +12783,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       firstTimeUsers: var_firstTimeUsers,
       monetizationCount: var_monetizationCount,
     );
+  }
+
+  @protected
+  TwitCastingAuthStatus sse_decode_twit_casting_auth_status(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_hasAccessToken = sse_decode_bool(deserializer);
+    return TwitCastingAuthStatus(hasAccessToken: var_hasAccessToken);
   }
 
   @protected
@@ -10514,6 +13064,25 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_active_stream_connection(
+    ActiveStreamConnection self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.connectionId, serializer);
+    sse_encode_connection_status(self.status, serializer);
+    sse_encode_platform_kind(self.platform, serializer);
+    sse_encode_connection_mode(self.mode, serializer);
+    sse_encode_String(self.streamTitle, serializer);
+    sse_encode_String(self.streamId, serializer);
+    sse_encode_bool(self.canPostChat, serializer);
+    sse_encode_u_32(self.reconnectAttempt, serializer);
+    sse_encode_opt_String(self.errorMessage, serializer);
+    sse_encode_i_64(self.connectedAtMs, serializer);
+    sse_encode_bool(self.isOtherChannel, serializer);
+  }
+
+  @protected
   void sse_encode_app_event(AppEvent self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_app_event_kind(self.kind, serializer);
@@ -10557,6 +13126,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_opt_box_autoadd_obs_ws_status(self.obsWsStatus, serializer);
     sse_encode_opt_list_stream_profile_summary(self.profiles, serializer);
     sse_encode_opt_list_installed_mod(self.mods, serializer);
+    sse_encode_opt_box_autoadd_on_air_ticker_config(
+      self.onAirTicker,
+      serializer,
+    );
+    sse_encode_opt_box_autoadd_stage_timer_state(self.stageTimer, serializer);
+    sse_encode_opt_list_sound_pad_item(self.soundPads, serializer);
+    sse_encode_opt_box_autoadd_credits_roll_state(self.creditsRoll, serializer);
+    sse_encode_opt_box_autoadd_setlist_state(self.setlist, serializer);
+    sse_encode_opt_box_autoadd_stage_arcade_state(self.stageArcade, serializer);
+    sse_encode_opt_list_String(self.readCommentIds, serializer);
+    sse_encode_opt_list_active_stream_connection(
+      self.activeConnections,
+      serializer,
+    );
     sse_encode_opt_String(self.noticeLevel, serializer);
     sse_encode_opt_String(self.noticeMessage, serializer);
   }
@@ -10646,6 +13229,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_connection_state_dto(self, serializer);
+  }
+
+  @protected
+  void sse_encode_box_autoadd_credits_roll_state(
+    CreditsRollState self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_credits_roll_state(self, serializer);
   }
 
   @protected
@@ -10772,6 +13364,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_box_autoadd_on_air_ticker_config(
+    OnAirTickerConfig self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_on_air_ticker_config(self, serializer);
+  }
+
+  @protected
   void sse_encode_box_autoadd_overlay_config(
     OverlayConfig self,
     SseSerializer serializer,
@@ -10844,12 +13445,66 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_box_autoadd_roulette_spin_result(
+    RouletteSpinResult self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_roulette_spin_result(self, serializer);
+  }
+
+  @protected
   void sse_encode_box_autoadd_saved_channel_item(
     SavedChannelItem self,
     SseSerializer serializer,
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_saved_channel_item(self, serializer);
+  }
+
+  @protected
+  void sse_encode_box_autoadd_setlist_song(
+    SetlistSong self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_setlist_song(self, serializer);
+  }
+
+  @protected
+  void sse_encode_box_autoadd_setlist_state(
+    SetlistState self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_setlist_state(self, serializer);
+  }
+
+  @protected
+  void sse_encode_box_autoadd_sound_pad_item(
+    SoundPadItem self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_sound_pad_item(self, serializer);
+  }
+
+  @protected
+  void sse_encode_box_autoadd_stage_arcade_state(
+    StageArcadeState self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_stage_arcade_state(self, serializer);
+  }
+
+  @protected
+  void sse_encode_box_autoadd_stage_timer_state(
+    StageTimerState self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_stage_timer_state(self, serializer);
   }
 
   @protected
@@ -10921,6 +13576,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     );
     sse_encode_opt_String(self.amountDisplay, serializer);
     sse_encode_opt_String(self.eventAccentColor, serializer);
+    sse_encode_bool(self.fromOtherChannel, serializer);
   }
 
   @protected
@@ -11019,6 +13675,36 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_i_32(self.index, serializer);
+  }
+
+  @protected
+  void sse_encode_credits_roll_state(
+    CreditsRollState self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.title, serializer);
+    sse_encode_String(self.subtitle, serializer);
+    sse_encode_String(self.hostName, serializer);
+    sse_encode_String(self.endingMessage, serializer);
+    sse_encode_u_32(self.scrollDurationSec, serializer);
+    sse_encode_bool(self.isPlaying, serializer);
+    sse_encode_u_64(self.playbackSeq, serializer);
+    sse_encode_bool(self.includeSuperchat, serializer);
+    sse_encode_bool(self.includeMembers, serializer);
+    sse_encode_bool(self.includeFirstTime, serializer);
+    sse_encode_bool(self.includeCommenters, serializer);
+    sse_encode_list_credits_section(self.sections, serializer);
+  }
+
+  @protected
+  void sse_encode_credits_section(
+    CreditsSection self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.heading, serializer);
+    sse_encode_list_String(self.entries, serializer);
   }
 
   @protected
@@ -11196,6 +13882,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_list_active_stream_connection(
+    List<ActiveStreamConnection> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_active_stream_connection(item, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_list_bool(List<bool> self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_i_32(self.length, serializer);
@@ -11237,6 +13935,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_i_32(self.length, serializer);
     for (final item in self) {
       sse_encode_connection_history_item(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_credits_section(
+    List<CreditsSection> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_credits_section(item, serializer);
     }
   }
 
@@ -11333,6 +14043,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_i_32(self.length, serializer);
     for (final item in self) {
       sse_encode_message_run(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_mini_game_result(
+    List<MiniGameResult> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_mini_game_result(item, serializer);
     }
   }
 
@@ -11559,6 +14281,30 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_i_32(self.length, serializer);
     for (final item in self) {
       sse_encode_saved_channel_item(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_setlist_song(
+    List<SetlistSong> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_setlist_song(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_sound_pad_item(
+    List<SoundPadItem> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_sound_pad_item(item, serializer);
     }
   }
 
@@ -11796,6 +14542,22 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   ) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     sse_encode_i_32(self.index, serializer);
+  }
+
+  @protected
+  void sse_encode_mini_game_result(
+    MiniGameResult self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.id, serializer);
+    sse_encode_String(self.gameKind, serializer);
+    sse_encode_String(self.userName, serializer);
+    sse_encode_String(self.userIconUrl, serializer);
+    sse_encode_String(self.headline, serializer);
+    sse_encode_String(self.detail, serializer);
+    sse_encode_String(self.accentColor, serializer);
+    sse_encode_i_64(self.createdAtMs, serializer);
   }
 
   @protected
@@ -12038,6 +14800,24 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_on_air_ticker_config(
+    OnAirTickerConfig self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.statusLabel, serializer);
+    sse_encode_String(self.statusSublabel, serializer);
+    sse_encode_String(self.statusColor, serializer);
+    sse_encode_bool(self.showClock, serializer);
+    sse_encode_bool(self.showElapsed, serializer);
+    sse_encode_opt_box_autoadd_i_64(self.elapsedStartedAtMs, serializer);
+    sse_encode_bool(self.showTickerBar, serializer);
+    sse_encode_list_String(self.tickerItems, serializer);
+    sse_encode_u_32(self.tickerSpeedSec, serializer);
+    sse_encode_String(self.accentColor, serializer);
+  }
+
+  @protected
   void sse_encode_opt_String(String? self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
 
@@ -12083,6 +14863,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self != null, serializer);
     if (self != null) {
       sse_encode_box_autoadd_connection_state_dto(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_box_autoadd_credits_roll_state(
+    CreditsRollState? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_credits_roll_state(self, serializer);
     }
   }
 
@@ -12201,6 +14994,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_opt_box_autoadd_on_air_ticker_config(
+    OnAirTickerConfig? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_on_air_ticker_config(self, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_opt_box_autoadd_overlay_config(
     OverlayConfig? self,
     SseSerializer serializer,
@@ -12266,6 +15072,71 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_opt_box_autoadd_roulette_spin_result(
+    RouletteSpinResult? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_roulette_spin_result(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_box_autoadd_setlist_song(
+    SetlistSong? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_setlist_song(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_box_autoadd_setlist_state(
+    SetlistState? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_setlist_state(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_box_autoadd_stage_arcade_state(
+    StageArcadeState? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_stage_arcade_state(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_box_autoadd_stage_timer_state(
+    StageTimerState? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_stage_timer_state(self, serializer);
+    }
+  }
+
+  @protected
   void sse_encode_opt_box_autoadd_u_32(int? self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
 
@@ -12295,6 +15166,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self != null, serializer);
     if (self != null) {
       sse_encode_list_String(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_list_active_stream_connection(
+    List<ActiveStreamConnection>? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_list_active_stream_connection(self, serializer);
     }
   }
 
@@ -12373,6 +15257,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self != null, serializer);
     if (self != null) {
       sse_encode_list_ng_word_rule(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_list_sound_pad_item(
+    List<SoundPadItem>? self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_list_sound_pad_item(self, serializer);
     }
   }
 
@@ -12468,6 +15365,9 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       self.visualStyles,
       serializer,
     );
+    sse_encode_String(self.commentDisplayMode, serializer);
+    sse_encode_String(self.commentAvatarFrame, serializer);
+    sse_encode_bool(self.showPlatformBadges, serializer);
   }
 
   @protected
@@ -12510,6 +15410,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.cardShadow, serializer);
     sse_encode_String(self.paddingScale, serializer);
     sse_encode_String(self.entranceAnimation, serializer);
+  }
+
+  @protected
+  void sse_encode_own_channel_config(
+    OwnChannelConfig self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.youtubeInput, serializer);
+    sse_encode_String(self.youtubeChannelId, serializer);
+    sse_encode_String(self.twitchLogin, serializer);
+    sse_encode_String(self.niconicoId, serializer);
+    sse_encode_String(self.twitcastingUserId, serializer);
+    sse_encode_bool(self.setupPrompted, serializer);
   }
 
   @protected
@@ -12744,6 +15658,19 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_roulette_spin_result(
+    RouletteSpinResult self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_u_64(self.spinId, serializer);
+    sse_encode_String(self.winner, serializer);
+    sse_encode_u_32(self.winnerIndex, serializer);
+    sse_encode_list_String(self.itemsSnapshot, serializer);
+    sse_encode_i_64(self.spunAtMs, serializer);
+  }
+
+  @protected
   void sse_encode_saved_channel_item(
     SavedChannelItem self,
     SseSerializer serializer,
@@ -12754,6 +15681,96 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_String(self.channelInput, serializer);
     sse_encode_String(self.lastVideoId, serializer);
     sse_encode_i_64(self.lastCheckedMs, serializer);
+  }
+
+  @protected
+  void sse_encode_setlist_song(SetlistSong self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.id, serializer);
+    sse_encode_String(self.title, serializer);
+    sse_encode_String(self.artist, serializer);
+    sse_encode_String(self.requester, serializer);
+    sse_encode_i_64(self.addedAtMs, serializer);
+  }
+
+  @protected
+  void sse_encode_setlist_state(SetlistState self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.boardTitle, serializer);
+    sse_encode_opt_box_autoadd_setlist_song(self.currentSong, serializer);
+    sse_encode_list_setlist_song(self.sungSongs, serializer);
+    sse_encode_list_setlist_song(self.requests, serializer);
+    sse_encode_bool(self.acceptChatRequests, serializer);
+    sse_encode_String(self.requestPrefix, serializer);
+    sse_encode_u_32(self.maxRequests, serializer);
+    sse_encode_bool(self.showRequestsOnOverlay, serializer);
+    sse_encode_String(self.accentColor, serializer);
+  }
+
+  @protected
+  void sse_encode_sound_pad_item(SoundPadItem self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.id, serializer);
+    sse_encode_String(self.name, serializer);
+    sse_encode_String(self.storedFileName, serializer);
+    sse_encode_String(self.originalFileName, serializer);
+    sse_encode_u_32(self.volume, serializer);
+    sse_encode_String(self.color, serializer);
+    sse_encode_String(self.category, serializer);
+  }
+
+  @protected
+  void sse_encode_stage_arcade_state(
+    StageArcadeState self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.rouletteTitle, serializer);
+    sse_encode_list_String(self.rouletteItems, serializer);
+    sse_encode_opt_box_autoadd_roulette_spin_result(
+      self.lastRoulette,
+      serializer,
+    );
+    sse_encode_bool(self.minigameEnabled, serializer);
+    sse_encode_bool(self.allowOmikuji, serializer);
+    sse_encode_bool(self.allowDice, serializer);
+    sse_encode_bool(self.allowJanken, serializer);
+    sse_encode_u_32(self.cooldownSec, serializer);
+    sse_encode_list_mini_game_result(self.recentResults, serializer);
+  }
+
+  @protected
+  void sse_encode_stage_timer_mode(
+    StageTimerMode self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.index, serializer);
+  }
+
+  @protected
+  void sse_encode_stage_timer_state(
+    StageTimerState self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_stage_timer_mode(self.mode, serializer);
+    sse_encode_String(self.label, serializer);
+    sse_encode_bool(self.isRunning, serializer);
+    sse_encode_opt_box_autoadd_i_64(self.startedAtMs, serializer);
+    sse_encode_i_64(self.accumulatedMs, serializer);
+    sse_encode_u_64(self.targetDurationSec, serializer);
+    sse_encode_u_32(self.pomodoroWorkMin, serializer);
+    sse_encode_u_32(self.pomodoroBreakMin, serializer);
+    sse_encode_bool(self.pomodoroIsBreak, serializer);
+    sse_encode_u_32(self.pomodoroCycle, serializer);
+    sse_encode_bool(self.goalEnabled, serializer);
+    sse_encode_String(self.goalLabel, serializer);
+    sse_encode_i_64(self.goalCurrent, serializer);
+    sse_encode_i_64(self.goalTarget, serializer);
+    sse_encode_String(self.goalUnit, serializer);
+    sse_encode_String(self.goalAutoLink, serializer);
+    sse_encode_String(self.accentColor, serializer);
   }
 
   @protected
@@ -12785,6 +15802,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_u_64(self.uniqueUsers, serializer);
     sse_encode_u_64(self.firstTimeUsers, serializer);
     sse_encode_u_64(self.monetizationCount, serializer);
+  }
+
+  @protected
+  void sse_encode_twit_casting_auth_status(
+    TwitCastingAuthStatus self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_bool(self.hasAccessToken, serializer);
   }
 
   @protected

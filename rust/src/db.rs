@@ -5,13 +5,14 @@ use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::models::{
-    AppThemeMode, ConnectionHistoryItem, ConnectionMode, FeatureFlags, FirstTimeCounterConfig,
-    HighlightRule, HotkeyBinding, LotteryResult, LotteryWinner, MatchMode, MediaAnimationKind,
-    MediaEffectType, MediaKind, MediaPosition, MediaReactionConfig, MediaReactionRule,
-    MediaTriggerType, MessageRun, ModSavedState, MonetizationEventKind, MonetizationItem,
-    NgWordAction, NgWordRule, ObsWsConfig, OverlayConfig, PlatformKind, PollConfig, QueueState,
-    RawIncomingComment, RemoteAccessConfig, SavedChannelItem, StreamProfile, StreamSessionSummary,
-    UserRecord, WordCounterConfig,
+    AppThemeMode, ConnectionHistoryItem, ConnectionMode, CreditsRollState, FeatureFlags,
+    FirstTimeCounterConfig, HighlightRule, HotkeyBinding, LotteryResult, LotteryWinner, MatchMode,
+    MediaAnimationKind, MediaEffectType, MediaKind, MediaPosition, MediaReactionConfig,
+    MediaReactionRule, MediaTriggerType, MessageRun, ModSavedState, MonetizationEventKind,
+    MonetizationItem, NgWordAction, NgWordRule, ObsWsConfig, OnAirTickerConfig, OverlayConfig,
+    PlatformKind, PollConfig, QueueState, RawIncomingComment, RemoteAccessConfig, SavedChannelItem,
+    SetlistState, SoundPadItem, StageArcadeState, StageTimerState, StreamProfile,
+    StreamSessionSummary, UserRecord, WordCounterConfig,
 };
 
 /// オンエアレポート集計用のコメント履歴 1 行
@@ -506,6 +507,21 @@ impl Database {
         self.set_setting("ui_preferences", &json)
     }
 
+    /// 自分のチャンネル設定（各配信サイトごとに任意）
+    pub fn get_own_channel_config(&self) -> Result<crate::models::OwnChannelConfig> {
+        if let Some(json) = self.get_setting("own_channels")? {
+            if let Ok(cfg) = serde_json::from_str(&json) {
+                return Ok(cfg);
+            }
+        }
+        Ok(crate::models::OwnChannelConfig::default())
+    }
+
+    pub fn set_own_channel_config(&self, cfg: &crate::models::OwnChannelConfig) -> Result<()> {
+        let json = serde_json::to_string(cfg)?;
+        self.set_setting("own_channels", &json)
+    }
+
     pub fn get_first_time_config(&self) -> Result<FirstTimeCounterConfig> {
         if let Some(json) = self.get_setting("first_time_config")? {
             if let Ok(cfg) = serde_json::from_str(&json) {
@@ -580,6 +596,113 @@ impl Database {
     pub fn set_remote_access_config(&self, cfg: &RemoteAccessConfig) -> Result<()> {
         let json = serde_json::to_string(cfg)?;
         self.set_setting("remote_access_config", &json)
+    }
+
+    pub fn get_on_air_ticker_config(&self) -> Result<OnAirTickerConfig> {
+        if let Some(json) = self.get_setting("on_air_ticker_config")? {
+            if let Ok(cfg) = serde_json::from_str(&json) {
+                return Ok(cfg);
+            }
+        }
+        Ok(OnAirTickerConfig::default())
+    }
+
+    pub fn set_on_air_ticker_config(&self, cfg: &OnAirTickerConfig) -> Result<()> {
+        let json = serde_json::to_string(cfg)?;
+        self.set_setting("on_air_ticker_config", &json)
+    }
+
+    pub fn get_stage_timer_state(&self) -> Result<StageTimerState> {
+        if let Some(json) = self.get_setting("stage_timer_state")? {
+            if let Ok(st) = serde_json::from_str(&json) {
+                return Ok(st);
+            }
+        }
+        Ok(StageTimerState::default())
+    }
+
+    pub fn set_stage_timer_state(&self, st: &StageTimerState) -> Result<()> {
+        let json = serde_json::to_string(st)?;
+        self.set_setting("stage_timer_state", &json)
+    }
+
+    pub fn get_sound_pads(&self) -> Result<Vec<SoundPadItem>> {
+        if let Some(json) = self.get_setting("sound_pads")? {
+            if let Ok(pads) = serde_json::from_str(&json) {
+                return Ok(pads);
+            }
+        }
+        Ok(Vec::new())
+    }
+
+    pub fn set_sound_pads(&self, pads: &[SoundPadItem]) -> Result<()> {
+        let json = serde_json::to_string(pads)?;
+        self.set_setting("sound_pads", &json)
+    }
+
+    pub fn get_credits_roll_state(&self) -> Result<CreditsRollState> {
+        if let Some(json) = self.get_setting("credits_roll_state")? {
+            if let Ok(mut st) = serde_json::from_str::<CreditsRollState>(&json) {
+                st.is_playing = false;
+                return Ok(st);
+            }
+        }
+        Ok(CreditsRollState::default())
+    }
+
+    pub fn set_credits_roll_state(&self, st: &CreditsRollState) -> Result<()> {
+        let json = serde_json::to_string(st)?;
+        self.set_setting("credits_roll_state", &json)
+    }
+
+    pub fn get_setlist_state(&self) -> Result<SetlistState> {
+        if let Some(json) = self.get_setting("setlist_state")? {
+            if let Ok(st) = serde_json::from_str(&json) {
+                return Ok(st);
+            }
+        }
+        Ok(SetlistState::default())
+    }
+
+    pub fn set_setlist_state(&self, st: &SetlistState) -> Result<()> {
+        let json = serde_json::to_string(st)?;
+        self.set_setting("setlist_state", &json)
+    }
+
+    pub fn get_stage_arcade_state(&self) -> Result<StageArcadeState> {
+        if let Some(json) = self.get_setting("stage_arcade_state")? {
+            if let Ok(st) = serde_json::from_str(&json) {
+                return Ok(st);
+            }
+        }
+        Ok(StageArcadeState::default())
+    }
+
+    pub fn set_stage_arcade_state(&self, st: &StageArcadeState) -> Result<()> {
+        let json = serde_json::to_string(st)?;
+        self.set_setting("stage_arcade_state", &json)
+    }
+
+    pub fn get_twitcasting_access_token(&self) -> Result<Option<String>> {
+        if let Some(raw) = self.get_setting("twitcasting_access_token")? {
+            if !raw.trim().is_empty() {
+                let decrypted = crate::secret_store::unprotect_secret(&raw).unwrap_or_default();
+                if !decrypted.trim().is_empty() {
+                    return Ok(Some(decrypted));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    pub fn set_twitcasting_access_token(&self, token: Option<&str>) -> Result<()> {
+        match token.map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            Some(tok) => {
+                let protected = crate::secret_store::protect_secret(tok)?;
+                self.set_setting("twitcasting_access_token", &protected)
+            }
+            None => self.set_setting("twitcasting_access_token", ""),
+        }
     }
 
     // ==================== 配信セッション ====================
@@ -1580,6 +1703,10 @@ impl Database {
     pub fn upsert_connection_history(&self, item: &ConnectionHistoryItem) -> Result<()> {
         let mode_str = match item.mode {
             ConnectionMode::YouTubeDataApi => "youtube_data_api",
+            ConnectionMode::TwitchIrc => "twitch_irc",
+            ConnectionMode::NiconicoLive => "niconico_live",
+            ConnectionMode::TwitCastingPublic => "twitcasting_public",
+            ConnectionMode::TwitCastingApi => "twitcasting_api",
             ConnectionMode::Demo => "demo",
             ConnectionMode::YouTubeInnerTube => "youtube_innertube",
         };
@@ -1629,6 +1756,10 @@ impl Database {
             let mode_s: String = row.get(5)?;
             let mode = match mode_s.as_str() {
                 "youtube_data_api" => ConnectionMode::YouTubeDataApi,
+                "twitch_irc" => ConnectionMode::TwitchIrc,
+                "niconico_live" => ConnectionMode::NiconicoLive,
+                "twitcasting_public" => ConnectionMode::TwitCastingPublic,
+                "twitcasting_api" => ConnectionMode::TwitCastingApi,
                 "demo" => ConnectionMode::Demo,
                 _ => ConnectionMode::YouTubeInnerTube,
             };
@@ -2047,6 +2178,7 @@ mod tests {
 
     fn sample_comment(id: &str, user_id: &str, msg: &str, ts: i64) -> RawIncomingComment {
         RawIncomingComment {
+            from_other_channel: false,
             id: id.to_string(),
             platform: PlatformKind::YouTube,
             user_id: user_id.to_string(),

@@ -10,17 +10,20 @@ import 'screens/highlight_rules_screen.dart';
 import 'screens/lottery_screen.dart';
 import 'screens/media_reaction_screen.dart';
 import 'screens/mods_screen.dart';
+import 'screens/on_air_deck_screen.dart';
 import 'screens/overlay_screen.dart';
 import 'screens/poll_screen.dart';
 import 'screens/queue_screen.dart';
 import 'screens/report_screen.dart';
 import 'screens/settings_screen.dart';
+import 'screens/stage_play_screen.dart';
 import 'screens/superchat_screen.dart';
 import 'screens/users_screen.dart';
 import 'src/rust/models.dart';
 import 'state/stosup_controller.dart';
 import 'theme/app_theme.dart';
 import 'widgets/license_agreement_screen.dart';
+import 'widgets/own_channel_form.dart';
 import 'widgets/release_notes_dialog.dart';
 import 'widgets/update_dialog.dart';
 
@@ -136,10 +139,11 @@ class StosupShell extends StatefulWidget {
 }
 
 class _StosupShellState extends State<StosupShell> {
-  static const int _tabCount = 15;
+  static const int _tabCount = 17;
   int _selectedIndex = 0;
   final List<bool> _visitedTabs = List<bool>.filled(_tabCount, false)..[0] = true;
   bool _startupNotesShown = false;
+  bool _ownChannelPromptShown = false;
   late int _lastShellRevision;
 
   @override
@@ -153,6 +157,8 @@ class _StosupShellState extends State<StosupShell> {
     widget.controller.setUsersViewActive(
       _selectedIndex == 8 || _selectedIndex == 9,
     );
+    // 初期化がこの画面の生成前に終わっていた場合でも、起動時の案内（リリースノート・自分のチャンネル）を判定する
+    WidgetsBinding.instance.addPostFrameCallback((_) => _onStateChanged());
   }
 
   void _selectTab(int idx) {
@@ -203,6 +209,24 @@ class _StosupShellState extends State<StosupShell> {
             info: notes,
             onClose: () => widget.controller.dismissStartupReleaseNotes(),
           ),
+        );
+      });
+    }
+
+    // 初回起動時に「自分のチャンネル」の登録を案内する（任意・規約同意とリリースノート表示の後に 1 度だけ）
+    final c = widget.controller;
+    if (c.isInitialized &&
+        !c.needsLicenseAcceptance &&
+        c.pendingStartupReleaseNotes == null &&
+        !c.ownChannelConfig.setupPrompted &&
+        !_ownChannelPromptShown) {
+      _ownChannelPromptShown = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        showDialog<void>(
+          context: context,
+          barrierDismissible: false,
+          builder: (_) => OwnChannelSetupDialog(controller: c),
         );
       });
     }
@@ -270,6 +294,10 @@ class _StosupShellState extends State<StosupShell> {
         return StosupTopic.report;
       case 14:
         return StosupTopic.settings;
+      case 15:
+        return StosupTopic.onAirDeck;
+      case 16:
+        return StosupTopic.stagePlay;
       default:
         return StosupTopic.comments;
     }
@@ -308,6 +336,10 @@ class _StosupShellState extends State<StosupShell> {
         return ReportScreen(controller: c);
       case 14:
         return SettingsScreen(controller: c);
+      case 15:
+        return OnAirDeckScreen(controller: c);
+      case 16:
+        return StagePlayScreen(controller: c);
       default:
         return CommentsScreen(controller: c);
     }
@@ -692,9 +724,29 @@ class _StosupShellState extends State<StosupShell> {
                               dimmed: !flags.queueEnabled,
                               onTap: () => _selectTab(7),
                             ),
+                            _NavTile(
+                              icon: Icons.dashboard_customize_outlined,
+                              label: 'オンエアデッキ',
+                              selected: _selectedIndex == 15,
+                              collapsed: sidebarCollapsed,
+                              badge: ctrl.stageTimer.isRunning ? '計測中' : null,
+                              badgeColor: p.accent,
+                              onTap: () => _selectTab(15),
+                            ),
                             _NavSectionHeader(
                               label: '参加・イベント',
                               collapsed: sidebarCollapsed,
+                            ),
+                            _NavTile(
+                              icon: Icons.celebration_outlined,
+                              label: 'ステージ企画',
+                              selected: _selectedIndex == 16,
+                              collapsed: sidebarCollapsed,
+                              badge: ctrl.setlist.currentSong != null
+                                  ? '歌唱中'
+                                  : null,
+                              badgeColor: p.success,
+                              onTap: () => _selectTab(16),
                             ),
                             _NavTile(
                               icon: Icons.casino_outlined,
@@ -1090,7 +1142,7 @@ class _NavSectionHeader extends StatelessWidget {
       );
     }
     return Padding(
-      padding: EdgeInsets.fromLTRB(10, isFirst ? 4 : 10, 10, 4),
+      padding: EdgeInsets.fromLTRB(10, isFirst ? 2 : 7, 10, 2),
       child: Text(
         label,
         maxLines: 1,
@@ -1179,7 +1231,7 @@ class _NavTile extends StatelessWidget {
     }
 
     return Padding(
-      padding: const EdgeInsets.only(bottom: 2),
+      padding: const EdgeInsets.only(bottom: 1),
       child: Material(
         color: selected ? p.cardBg : Colors.transparent,
         borderRadius: BorderRadius.circular(6),
@@ -1193,7 +1245,7 @@ class _NavTile extends StatelessWidget {
                 color: selected ? p.border : Colors.transparent,
               ),
             ),
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5.5),
             child: Row(
               children: [
                 Icon(

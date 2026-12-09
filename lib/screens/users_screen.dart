@@ -25,6 +25,9 @@ class _UsersScreenState extends State<UsersScreen> {
   _UserFilter _filter = _UserFilter.all;
   _UserSort _sort = _UserSort.lastSeen;
 
+  /// 配信先（配信サイト）での絞り込み。null はすべて
+  PlatformKind? _platformFilter;
+
   StosupController? _cachedController;
   List<UserRecord>? _cachedSource;
   int _cachedSourceLen = -1;
@@ -32,6 +35,8 @@ class _UsersScreenState extends State<UsersScreen> {
   String _cachedQuery = '';
   _UserFilter? _cachedFilter;
   _UserSort? _cachedSort;
+  PlatformKind? _cachedPlatformFilter;
+  Map<PlatformKind, int> _cachedPlatformCounts = const {};
   List<UserRecord> _cachedFiltered = const [];
   int _cachedInSessionCount = 0;
   int _cachedBannedCount = 0;
@@ -189,17 +194,23 @@ class _UsersScreenState extends State<UsersScreen> {
         usersRev == _cachedUsersRev &&
         query == _cachedQuery &&
         _filter == _cachedFilter &&
-        _sort == _cachedSort) {
+        _sort == _cachedSort &&
+        _platformFilter == _cachedPlatformFilter) {
       return;
     }
 
     var inSession = 0;
     var banned = 0;
+    final platformCounts = <PlatformKind, int>{};
     final filtered = <UserRecord>[];
     for (final u in allUsers) {
       if (u.inCurrentSession) inSession++;
       if (u.isBanned) banned++;
+      platformCounts[u.platform] = (platformCounts[u.platform] ?? 0) + 1;
 
+      if (_platformFilter != null && u.platform != _platformFilter) {
+        continue;
+      }
       if (_filter == _UserFilter.currentSession && !u.inCurrentSession) {
         continue;
       }
@@ -235,9 +246,29 @@ class _UsersScreenState extends State<UsersScreen> {
     _cachedQuery = query;
     _cachedFilter = _filter;
     _cachedSort = _sort;
+    _cachedPlatformFilter = _platformFilter;
+    _cachedPlatformCounts = platformCounts;
     _cachedFiltered = filtered;
     _cachedInSessionCount = inSession;
     _cachedBannedCount = banned;
+  }
+
+  static String _platformLabel(PlatformKind pk) => switch (pk) {
+        PlatformKind.youTube => 'YouTube',
+        PlatformKind.twitch => 'Twitch',
+        PlatformKind.niconico => 'ニコ生',
+        PlatformKind.twitCasting => 'ツイキャス',
+        PlatformKind.demo => 'Demo',
+      };
+
+  Widget _buildPlatformChip(PlatformKind? target, String label, int count) {
+    return ChoiceChip(
+      key: ValueKey('user_platform_filter_${target?.name ?? 'all'}'),
+      visualDensity: VisualDensity.compact,
+      label: Text('$label ($count)', style: const TextStyle(fontSize: 12)),
+      selected: _platformFilter == target,
+      onSelected: (_) => setState(() => _platformFilter = target),
+    );
   }
 
   @override
@@ -380,6 +411,41 @@ class _UsersScreenState extends State<UsersScreen> {
               ),
             ],
           ),
+          const SizedBox(height: 10),
+          // 配信先（配信サイト）での絞り込み
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(
+                '配信先:',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  color: p.textSecondary,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              _buildPlatformChip(null, 'すべて', allUsers.length),
+              for (final pk in const [
+                PlatformKind.youTube,
+                PlatformKind.twitch,
+                PlatformKind.niconico,
+                PlatformKind.twitCasting,
+              ])
+                _buildPlatformChip(
+                  pk,
+                  _platformLabel(pk),
+                  _cachedPlatformCounts[pk] ?? 0,
+                ),
+              if ((_cachedPlatformCounts[PlatformKind.demo] ?? 0) > 0)
+                _buildPlatformChip(
+                  PlatformKind.demo,
+                  _platformLabel(PlatformKind.demo),
+                  _cachedPlatformCounts[PlatformKind.demo]!,
+                ),
+            ],
+          ),
           const SizedBox(height: 12),
 
           // ユーザーリスト
@@ -425,11 +491,24 @@ class _UsersScreenState extends State<UsersScreen> {
                                   borderRadius: BorderRadius.circular(4),
                                 ),
                                 child: Text(
-                                  u.platform == PlatformKind.youTube
-                                      ? 'YouTube'
-                                      : 'Demo',
+                                  switch (u.platform) {
+                                    PlatformKind.youTube => 'YouTube',
+                                    PlatformKind.twitch => 'Twitch',
+                                    PlatformKind.niconico => 'ニコ生',
+                                    PlatformKind.twitCasting => 'ツイキャス',
+                                    PlatformKind.demo => 'Demo',
+                                  },
                                   style: TextStyle(
-                                      fontSize: 11, color: p.textSecondary),
+                                      fontSize: 11,
+                                      color: switch (u.platform) {
+                                        PlatformKind.twitch =>
+                                          const Color(0xFF9146FF),
+                                        PlatformKind.twitCasting =>
+                                          const Color(0xFF0EA5E9),
+                                        PlatformKind.niconico =>
+                                          const Color(0xFF60A5FA),
+                                        _ => p.textSecondary,
+                                      }),
                                 ),
                               ),
                               if (u.inCurrentSession) ...[
