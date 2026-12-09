@@ -876,6 +876,19 @@
           shouldRender = (currentTab === 'superchat');
         }
         break;
+      case 'MonetizationAdded':
+        // 支援イベント 1 件の差分通知：新しい順を保って追加し、同一 ID は差し替え・上限 150 件
+        if (Array.isArray(ev.monetization_items) && ev.monetization_items.length > 0) {
+          const added = ev.monetization_items[0];
+          const list = (appState.monetization || []).filter(i => i.id !== added.id);
+          let pos = list.findIndex(i => i.timestamp_ms < added.timestamp_ms);
+          if (pos < 0) pos = list.length;
+          list.splice(pos, 0, added);
+          appState.monetization = list.slice(0, 150);
+          shouldHeader = true;
+          shouldRender = (currentTab === 'superchat');
+        }
+        break;
       case 'PollUpdated':
         if (ev.poll_state) {
           appState.poll = ev.poll_state;

@@ -39,7 +39,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 1109510686;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 1274691159;
 
 // Section: executor
 
@@ -6864,6 +6864,42 @@ fn wire__crate__api__subscribe_events_impl(
         },
     )
 }
+fn wire__crate__api__take_users_delta_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_async::<flutter_rust_bridge::for_generated::SseCodec, _, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "take_users_delta",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_force_full = <bool>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| async move {
+                transform_result_sse::<_, String>(
+                    (move || async move {
+                        let output_ok = crate::api::take_users_delta(api_force_full).await?;
+                        std::result::Result::Ok(output_ok)
+                    })()
+                    .await,
+                )
+            }
+        },
+    )
+}
 fn wire__crate__api__terminate_app_process_impl(
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
@@ -7473,30 +7509,31 @@ impl SseDecode for crate::models::AppEventKind {
             6 => crate::models::AppEventKind::CommentLotteryUpdated,
             7 => crate::models::AppEventKind::LotteryDrawn,
             8 => crate::models::AppEventKind::MonetizationUpdated,
-            9 => crate::models::AppEventKind::PollUpdated,
-            10 => crate::models::AppEventKind::PickedCommentUpdated,
-            11 => crate::models::AppEventKind::QueueUpdated,
-            12 => crate::models::AppEventKind::MediaTriggered,
-            13 => crate::models::AppEventKind::MediaRulesUpdated,
-            14 => crate::models::AppEventKind::MediaConfigUpdated,
-            15 => crate::models::AppEventKind::HighlightRulesUpdated,
-            16 => crate::models::AppEventKind::NgWordRulesUpdated,
-            17 => crate::models::AppEventKind::OverlayConfigUpdated,
-            18 => crate::models::AppEventKind::UserLotteryWinnersUpdated,
-            19 => crate::models::AppEventKind::FeatureFlagsUpdated,
-            20 => crate::models::AppEventKind::ObsWsStatusChanged,
-            21 => crate::models::AppEventKind::ProfilesUpdated,
-            22 => crate::models::AppEventKind::ConnectionHistoryUpdated,
-            23 => crate::models::AppEventKind::ModsUpdated,
-            24 => crate::models::AppEventKind::OnAirTickerUpdated,
-            25 => crate::models::AppEventKind::StageTimerUpdated,
-            26 => crate::models::AppEventKind::SoundPadsUpdated,
-            27 => crate::models::AppEventKind::CreditsRollUpdated,
-            28 => crate::models::AppEventKind::SetlistUpdated,
-            29 => crate::models::AppEventKind::StageArcadeUpdated,
-            30 => crate::models::AppEventKind::ReadCommentsUpdated,
-            31 => crate::models::AppEventKind::ActiveConnectionsUpdated,
-            32 => crate::models::AppEventKind::SystemNotice,
+            9 => crate::models::AppEventKind::MonetizationAdded,
+            10 => crate::models::AppEventKind::PollUpdated,
+            11 => crate::models::AppEventKind::PickedCommentUpdated,
+            12 => crate::models::AppEventKind::QueueUpdated,
+            13 => crate::models::AppEventKind::MediaTriggered,
+            14 => crate::models::AppEventKind::MediaRulesUpdated,
+            15 => crate::models::AppEventKind::MediaConfigUpdated,
+            16 => crate::models::AppEventKind::HighlightRulesUpdated,
+            17 => crate::models::AppEventKind::NgWordRulesUpdated,
+            18 => crate::models::AppEventKind::OverlayConfigUpdated,
+            19 => crate::models::AppEventKind::UserLotteryWinnersUpdated,
+            20 => crate::models::AppEventKind::FeatureFlagsUpdated,
+            21 => crate::models::AppEventKind::ObsWsStatusChanged,
+            22 => crate::models::AppEventKind::ProfilesUpdated,
+            23 => crate::models::AppEventKind::ConnectionHistoryUpdated,
+            24 => crate::models::AppEventKind::ModsUpdated,
+            25 => crate::models::AppEventKind::OnAirTickerUpdated,
+            26 => crate::models::AppEventKind::StageTimerUpdated,
+            27 => crate::models::AppEventKind::SoundPadsUpdated,
+            28 => crate::models::AppEventKind::CreditsRollUpdated,
+            29 => crate::models::AppEventKind::SetlistUpdated,
+            30 => crate::models::AppEventKind::StageArcadeUpdated,
+            31 => crate::models::AppEventKind::ReadCommentsUpdated,
+            32 => crate::models::AppEventKind::ActiveConnectionsUpdated,
+            33 => crate::models::AppEventKind::SystemNotice,
             _ => unreachable!("Invalid variant for AppEventKind: {}", inner),
         };
     }
@@ -10796,6 +10833,18 @@ impl SseDecode for crate::models::UserRecord {
     }
 }
 
+impl SseDecode for crate::models::UsersDelta {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_full = <bool>::sse_decode(deserializer);
+        let mut var_users = <Vec<crate::models::UserRecord>>::sse_decode(deserializer);
+        return crate::models::UsersDelta {
+            full: var_full,
+            users: var_users,
+        };
+    }
+}
+
 impl SseDecode for crate::models::WordCounterConfig {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -11075,23 +11124,24 @@ fn pde_ffi_dispatcher_primary_impl(
         187 => wire__crate__api__stop_credits_roll_impl(port, ptr, rust_vec_len, data_len),
         188 => wire__crate__api__stop_poll_impl(port, ptr, rust_vec_len, data_len),
         189 => wire__crate__api__subscribe_events_impl(port, ptr, rust_vec_len, data_len),
-        191 => wire__crate__api__test_media_reaction_rule_impl(port, ptr, rust_vec_len, data_len),
-        192 => wire__crate__api__test_mod_logic_script_impl(port, ptr, rust_vec_len, data_len),
-        193 => wire__crate__api__test_mod_reaction_effect_impl(port, ptr, rust_vec_len, data_len),
-        194 => wire__crate__api__test_obs_rule_impl(port, ptr, rust_vec_len, data_len),
-        195 => wire__crate__api__toggle_comment_read_impl(port, ptr, rust_vec_len, data_len),
-        196 => wire__crate__api__toggle_connection_history_favorite_impl(
+        190 => wire__crate__api__take_users_delta_impl(port, ptr, rust_vec_len, data_len),
+        192 => wire__crate__api__test_media_reaction_rule_impl(port, ptr, rust_vec_len, data_len),
+        193 => wire__crate__api__test_mod_logic_script_impl(port, ptr, rust_vec_len, data_len),
+        194 => wire__crate__api__test_mod_reaction_effect_impl(port, ptr, rust_vec_len, data_len),
+        195 => wire__crate__api__test_obs_rule_impl(port, ptr, rust_vec_len, data_len),
+        196 => wire__crate__api__toggle_comment_read_impl(port, ptr, rust_vec_len, data_len),
+        197 => wire__crate__api__toggle_connection_history_favorite_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        197 => wire__crate__api__trigger_sound_pad_impl(port, ptr, rust_vec_len, data_len),
-        198 => wire__crate__api__uninstall_mod_impl(port, ptr, rust_vec_len, data_len),
-        199 => {
+        198 => wire__crate__api__trigger_sound_pad_impl(port, ptr, rust_vec_len, data_len),
+        199 => wire__crate__api__uninstall_mod_impl(port, ptr, rust_vec_len, data_len),
+        200 => {
             wire__crate__api__update_comment_lottery_config_impl(port, ptr, rust_vec_len, data_len)
         }
-        200 => wire__crate__api__upsert_sound_pad_impl(port, ptr, rust_vec_len, data_len),
+        201 => wire__crate__api__upsert_sound_pad_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -11105,7 +11155,7 @@ fn pde_ffi_dispatcher_sync_impl(
     // Codec=Pde (Serialization + dispatch), see doc to use other codecs
     match func_id {
         49 => wire__crate__api__get_app_version_impl(ptr, rust_vec_len, data_len),
-        190 => wire__crate__api__terminate_app_process_impl(ptr, rust_vec_len, data_len),
+        191 => wire__crate__api__terminate_app_process_impl(ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -11202,30 +11252,31 @@ impl flutter_rust_bridge::IntoDart for crate::models::AppEventKind {
             Self::CommentLotteryUpdated => 6.into_dart(),
             Self::LotteryDrawn => 7.into_dart(),
             Self::MonetizationUpdated => 8.into_dart(),
-            Self::PollUpdated => 9.into_dart(),
-            Self::PickedCommentUpdated => 10.into_dart(),
-            Self::QueueUpdated => 11.into_dart(),
-            Self::MediaTriggered => 12.into_dart(),
-            Self::MediaRulesUpdated => 13.into_dart(),
-            Self::MediaConfigUpdated => 14.into_dart(),
-            Self::HighlightRulesUpdated => 15.into_dart(),
-            Self::NgWordRulesUpdated => 16.into_dart(),
-            Self::OverlayConfigUpdated => 17.into_dart(),
-            Self::UserLotteryWinnersUpdated => 18.into_dart(),
-            Self::FeatureFlagsUpdated => 19.into_dart(),
-            Self::ObsWsStatusChanged => 20.into_dart(),
-            Self::ProfilesUpdated => 21.into_dart(),
-            Self::ConnectionHistoryUpdated => 22.into_dart(),
-            Self::ModsUpdated => 23.into_dart(),
-            Self::OnAirTickerUpdated => 24.into_dart(),
-            Self::StageTimerUpdated => 25.into_dart(),
-            Self::SoundPadsUpdated => 26.into_dart(),
-            Self::CreditsRollUpdated => 27.into_dart(),
-            Self::SetlistUpdated => 28.into_dart(),
-            Self::StageArcadeUpdated => 29.into_dart(),
-            Self::ReadCommentsUpdated => 30.into_dart(),
-            Self::ActiveConnectionsUpdated => 31.into_dart(),
-            Self::SystemNotice => 32.into_dart(),
+            Self::MonetizationAdded => 9.into_dart(),
+            Self::PollUpdated => 10.into_dart(),
+            Self::PickedCommentUpdated => 11.into_dart(),
+            Self::QueueUpdated => 12.into_dart(),
+            Self::MediaTriggered => 13.into_dart(),
+            Self::MediaRulesUpdated => 14.into_dart(),
+            Self::MediaConfigUpdated => 15.into_dart(),
+            Self::HighlightRulesUpdated => 16.into_dart(),
+            Self::NgWordRulesUpdated => 17.into_dart(),
+            Self::OverlayConfigUpdated => 18.into_dart(),
+            Self::UserLotteryWinnersUpdated => 19.into_dart(),
+            Self::FeatureFlagsUpdated => 20.into_dart(),
+            Self::ObsWsStatusChanged => 21.into_dart(),
+            Self::ProfilesUpdated => 22.into_dart(),
+            Self::ConnectionHistoryUpdated => 23.into_dart(),
+            Self::ModsUpdated => 24.into_dart(),
+            Self::OnAirTickerUpdated => 25.into_dart(),
+            Self::StageTimerUpdated => 26.into_dart(),
+            Self::SoundPadsUpdated => 27.into_dart(),
+            Self::CreditsRollUpdated => 28.into_dart(),
+            Self::SetlistUpdated => 29.into_dart(),
+            Self::StageArcadeUpdated => 30.into_dart(),
+            Self::ReadCommentsUpdated => 31.into_dart(),
+            Self::ActiveConnectionsUpdated => 32.into_dart(),
+            Self::SystemNotice => 33.into_dart(),
             _ => unreachable!(),
         }
     }
@@ -13666,6 +13717,22 @@ impl flutter_rust_bridge::IntoIntoDart<crate::models::UserRecord> for crate::mod
     }
 }
 // Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::models::UsersDelta {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.full.into_into_dart().into_dart(),
+            self.users.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive for crate::models::UsersDelta {}
+impl flutter_rust_bridge::IntoIntoDart<crate::models::UsersDelta> for crate::models::UsersDelta {
+    fn into_into_dart(self) -> crate::models::UsersDelta {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
 impl flutter_rust_bridge::IntoDart for crate::models::WordCounterConfig {
     fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
         [
@@ -13851,30 +13918,31 @@ impl SseEncode for crate::models::AppEventKind {
                 crate::models::AppEventKind::CommentLotteryUpdated => 6,
                 crate::models::AppEventKind::LotteryDrawn => 7,
                 crate::models::AppEventKind::MonetizationUpdated => 8,
-                crate::models::AppEventKind::PollUpdated => 9,
-                crate::models::AppEventKind::PickedCommentUpdated => 10,
-                crate::models::AppEventKind::QueueUpdated => 11,
-                crate::models::AppEventKind::MediaTriggered => 12,
-                crate::models::AppEventKind::MediaRulesUpdated => 13,
-                crate::models::AppEventKind::MediaConfigUpdated => 14,
-                crate::models::AppEventKind::HighlightRulesUpdated => 15,
-                crate::models::AppEventKind::NgWordRulesUpdated => 16,
-                crate::models::AppEventKind::OverlayConfigUpdated => 17,
-                crate::models::AppEventKind::UserLotteryWinnersUpdated => 18,
-                crate::models::AppEventKind::FeatureFlagsUpdated => 19,
-                crate::models::AppEventKind::ObsWsStatusChanged => 20,
-                crate::models::AppEventKind::ProfilesUpdated => 21,
-                crate::models::AppEventKind::ConnectionHistoryUpdated => 22,
-                crate::models::AppEventKind::ModsUpdated => 23,
-                crate::models::AppEventKind::OnAirTickerUpdated => 24,
-                crate::models::AppEventKind::StageTimerUpdated => 25,
-                crate::models::AppEventKind::SoundPadsUpdated => 26,
-                crate::models::AppEventKind::CreditsRollUpdated => 27,
-                crate::models::AppEventKind::SetlistUpdated => 28,
-                crate::models::AppEventKind::StageArcadeUpdated => 29,
-                crate::models::AppEventKind::ReadCommentsUpdated => 30,
-                crate::models::AppEventKind::ActiveConnectionsUpdated => 31,
-                crate::models::AppEventKind::SystemNotice => 32,
+                crate::models::AppEventKind::MonetizationAdded => 9,
+                crate::models::AppEventKind::PollUpdated => 10,
+                crate::models::AppEventKind::PickedCommentUpdated => 11,
+                crate::models::AppEventKind::QueueUpdated => 12,
+                crate::models::AppEventKind::MediaTriggered => 13,
+                crate::models::AppEventKind::MediaRulesUpdated => 14,
+                crate::models::AppEventKind::MediaConfigUpdated => 15,
+                crate::models::AppEventKind::HighlightRulesUpdated => 16,
+                crate::models::AppEventKind::NgWordRulesUpdated => 17,
+                crate::models::AppEventKind::OverlayConfigUpdated => 18,
+                crate::models::AppEventKind::UserLotteryWinnersUpdated => 19,
+                crate::models::AppEventKind::FeatureFlagsUpdated => 20,
+                crate::models::AppEventKind::ObsWsStatusChanged => 21,
+                crate::models::AppEventKind::ProfilesUpdated => 22,
+                crate::models::AppEventKind::ConnectionHistoryUpdated => 23,
+                crate::models::AppEventKind::ModsUpdated => 24,
+                crate::models::AppEventKind::OnAirTickerUpdated => 25,
+                crate::models::AppEventKind::StageTimerUpdated => 26,
+                crate::models::AppEventKind::SoundPadsUpdated => 27,
+                crate::models::AppEventKind::CreditsRollUpdated => 28,
+                crate::models::AppEventKind::SetlistUpdated => 29,
+                crate::models::AppEventKind::StageArcadeUpdated => 30,
+                crate::models::AppEventKind::ReadCommentsUpdated => 31,
+                crate::models::AppEventKind::ActiveConnectionsUpdated => 32,
+                crate::models::AppEventKind::SystemNotice => 33,
                 _ => {
                     unimplemented!("");
                 }
@@ -16274,6 +16342,14 @@ impl SseEncode for crate::models::UserRecord {
         <i64>::sse_encode(self.first_seen_ms, serializer);
         <i64>::sse_encode(self.last_seen_ms, serializer);
         <bool>::sse_encode(self.in_current_session, serializer);
+    }
+}
+
+impl SseEncode for crate::models::UsersDelta {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.full, serializer);
+        <Vec<crate::models::UserRecord>>::sse_encode(self.users, serializer);
     }
 }
 

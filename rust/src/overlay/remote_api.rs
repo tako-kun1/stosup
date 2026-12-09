@@ -1558,7 +1558,7 @@ pub async fn remote_action_handler(
             match db_res {
                 Ok(_) => {
                     runtime.refresh_memo_in_recent_comments(user_id, memo).await;
-                    runtime.emit(crate::models::AppEvent::users_updated());
+                    runtime.notify_users_changed();
                     Ok(json!({ "message": "名前メモを保存しました" }))
                 }
                 Err(e) => Err(e),

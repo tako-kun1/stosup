@@ -1000,6 +1000,26 @@ impl Database {
         })
     }
 
+    /// UserRecord の列マッピング（list_users / get_users_by_keys 共通。両クエリの SELECT 列順を一致させること）
+    fn map_user_record_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<UserRecord> {
+        let platform_str: String = row.get(1)?;
+        Ok(UserRecord {
+            user_id: row.get(0)?,
+            platform: PlatformKind::from_str_lossy(&platform_str),
+            display_name: row.get(2)?,
+            icon_url: row.get(3)?,
+            watch_count: row.get::<_, i64>(4)? as u64,
+            total_comment_count: row.get::<_, i64>(5)? as u64,
+            session_comment_count: row.get::<_, i64>(6)? as u64,
+            is_banned: row.get::<_, i64>(7)? != 0,
+            ban_reason: row.get(8)?,
+            memo: row.get(9)?,
+            first_seen_ms: row.get(10)?,
+            last_seen_ms: row.get(11)?,
+            in_current_session: row.get::<_, i64>(12)? != 0,
+        })
+    }
+
     pub fn list_users(&self, current_session_id: Option<&str>) -> Result<Vec<UserRecord>> {
         let session_id = current_session_id.unwrap_or("");
         let mut stmt = self.conn.prepare_cached(
@@ -1025,28 +1045,56 @@ impl Database {
             ORDER BY in_current_session DESC, u.last_seen_ms DESC",
         )?;
 
-        let rows = stmt.query_map(params![session_id], |row| {
-            let platform_str: String = row.get(1)?;
-            Ok(UserRecord {
-                user_id: row.get(0)?,
-                platform: PlatformKind::from_str_lossy(&platform_str),
-                display_name: row.get(2)?,
-                icon_url: row.get(3)?,
-                watch_count: row.get::<_, i64>(4)? as u64,
-                total_comment_count: row.get::<_, i64>(5)? as u64,
-                session_comment_count: row.get::<_, i64>(6)? as u64,
-                is_banned: row.get::<_, i64>(7)? != 0,
-                ban_reason: row.get(8)?,
-                memo: row.get(9)?,
-                first_seen_ms: row.get(10)?,
-                last_seen_ms: row.get(11)?,
-                in_current_session: row.get::<_, i64>(12)? != 0,
-            })
-        })?;
+        let rows = stmt.query_map(params![session_id], Self::map_user_record_row)?;
 
         let mut list = Vec::new();
         for r in rows {
             list.push(r?);
+        }
+        Ok(list)
+    }
+
+    /// 指定ユーザー（user_id + platform）のみを主キー検索で取得する（ユーザー一覧の差分更新用）。
+    /// 削除済みなど存在しないキーは結果に含めない
+    pub fn get_users_by_keys(
+        &self,
+        current_session_id: Option<&str>,
+        keys: &[(String, PlatformKind)],
+    ) -> Result<Vec<UserRecord>> {
+        let session_id = current_session_id.unwrap_or("");
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT
+                u.user_id,
+                u.platform,
+                u.display_name,
+                u.icon_url,
+                u.watch_count,
+                u.total_comment_count,
+                COALESCE(sp.comment_count, 0) AS session_comment_count,
+                u.is_banned,
+                u.ban_reason,
+                u.memo,
+                u.first_seen_ms,
+                u.last_seen_ms,
+                CASE WHEN sp.user_id IS NOT NULL THEN 1 ELSE 0 END AS in_current_session
+            FROM users u
+            LEFT JOIN session_participants sp
+                ON sp.user_id = u.user_id
+                AND sp.platform = u.platform
+                AND sp.session_id = ?1
+            WHERE u.user_id = ?2 AND u.platform = ?3",
+        )?;
+        let mut list = Vec::with_capacity(keys.len());
+        for (user_id, platform) in keys {
+            if let Some(rec) = stmt
+                .query_row(
+                    params![session_id, user_id, platform.as_str()],
+                    Self::map_user_record_row,
+                )
+                .optional()?
+            {
+                list.push(rec);
+            }
         }
         Ok(list)
     }
@@ -1232,38 +1280,58 @@ impl Database {
         user_id: &str,
         max_per_account: Option<u32>,
     ) -> Result<bool> {
-        // 上限ありの場合も条件付き UPSERT (WHERE count < ?3) で事前 SELECT を不要化し、
-        // 上限到達時は 1 クエリ・未到達時は 2 クエリで原子的に更新する
-        let changed = match max_per_account {
-            Some(0) => return Ok(false),
+        Ok(self
+            .increment_counter_for_user_detail(counter_id, user_id, max_per_account)?
+            .is_some())
+    }
+
+    /// カウンターを 1 加算する。加算されなかった（上限到達）場合は None、
+    /// 加算された場合は Some(このユーザーがこのカウンターで初めて数えられたか) を返す。
+    /// 呼び出し側はこの結果でメモリ上の total_count / unique_user_count を更新でき、
+    /// COUNT(*) 集計を含む list_word_counters() の再実行を省略できる
+    pub fn increment_counter_for_user_detail(
+        &self,
+        counter_id: &str,
+        user_id: &str,
+        max_per_account: Option<u32>,
+    ) -> Result<Option<bool>> {
+        // 条件付き UPSERT + RETURNING で事前 SELECT を不要化し、加算後の個人カウントを同時に取得する
+        // （上限到達で DO UPDATE の WHERE が偽の場合は行が返らない）
+        let new_count: Option<i64> = match max_per_account {
+            Some(0) => return Ok(None),
             Some(limit) => {
                 let mut stmt = self.conn.prepare_cached(
                     "INSERT INTO word_counter_user_counts (counter_id, user_id, count)
                      VALUES (?1, ?2, 1)
                      ON CONFLICT(counter_id, user_id) DO UPDATE SET count = count + 1
-                     WHERE word_counter_user_counts.count < ?3",
+                     WHERE word_counter_user_counts.count < ?3
+                     RETURNING count",
                 )?;
-                stmt.execute(params![counter_id, user_id, limit as i64])?
+                stmt.query_row(params![counter_id, user_id, limit as i64], |r| r.get(0))
+                    .optional()?
             }
             None => {
                 let mut stmt = self.conn.prepare_cached(
                     "INSERT INTO word_counter_user_counts (counter_id, user_id, count)
                      VALUES (?1, ?2, 1)
-                     ON CONFLICT(counter_id, user_id) DO UPDATE SET count = count + 1",
+                     ON CONFLICT(counter_id, user_id) DO UPDATE SET count = count + 1
+                     RETURNING count",
                 )?;
-                stmt.execute(params![counter_id, user_id])?
+                stmt.query_row(params![counter_id, user_id], |r| r.get(0))
+                    .optional()?
             }
         };
-        if changed == 0 {
-            return Ok(false);
-        }
+        let Some(new_count) = new_count else {
+            return Ok(None);
+        };
         {
             let mut stmt = self.conn.prepare_cached(
                 "UPDATE word_counters SET total_count = total_count + 1 WHERE id = ?1",
             )?;
             stmt.execute(params![counter_id])?;
         }
-        Ok(true)
+        // unique_user_count は「count > 0 の行数」なので、加算後 1 なら新たに数えられたユーザー
+        Ok(Some(new_count == 1))
     }
 
     // ==================== 抽選履歴 ====================
@@ -1312,7 +1380,8 @@ impl Database {
 
     // ==================== スーパーチャット / メンバーシップ ====================
 
-    pub fn insert_monetization_event(&self, item: &MonetizationItem) -> Result<()> {
+    /// 支援イベントを記録する。新規に挿入された場合 true（同一 ID が既にあり無視された場合 false）
+    pub fn insert_monetization_event(&self, item: &MonetizationItem) -> Result<bool> {
         let runs_json = if item.message_runs.is_empty() {
             "[]".to_string()
         } else {
@@ -1325,7 +1394,7 @@ impl Database {
                 message_runs_json, timestamp_ms, is_checked, checked_at_ms
             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
         )?;
-        stmt.execute(params![
+        let inserted = stmt.execute(params![
             item.id,
             item.session_id,
             item.platform.as_str(),
@@ -1343,7 +1412,7 @@ impl Database {
             if item.is_checked { 1 } else { 0 },
             item.checked_at_ms,
         ])?;
-        Ok(())
+        Ok(inserted > 0)
     }
 
     pub fn list_monetization_events(&self, limit: usize) -> Result<Vec<MonetizationItem>> {
@@ -2196,6 +2265,65 @@ mod tests {
             currency: String::new(),
             tier_color: None,
         }
+    }
+
+    #[test]
+    fn test_get_users_by_keys_matches_list_users() {
+        let db = Database::open_in_memory().unwrap();
+        let s1 = db
+            .get_or_create_session(PlatformKind::YouTube, "stream-1", "配信1", 1000)
+            .unwrap();
+        db.record_user_comment(&s1, &sample_comment("c1", "u1", "こんちゃ", 1001))
+            .unwrap();
+        db.record_user_comment(&s1, &sample_comment("c2", "u2", "草", 1002))
+            .unwrap();
+        db.record_user_comment(&s1, &sample_comment("c3", "u1", "おつ", 1003))
+            .unwrap();
+
+        let keys = vec![
+            ("u1".to_string(), PlatformKind::YouTube),
+            // 存在しないキー・別プラットフォームの同一 ID は結果に含めない
+            ("missing".to_string(), PlatformKind::YouTube),
+            ("u2".to_string(), PlatformKind::Twitch),
+        ];
+        let picked = db.get_users_by_keys(Some(&s1), &keys).unwrap();
+        assert_eq!(picked.len(), 1);
+        let all = db.list_users(Some(&s1)).unwrap();
+        let from_all = all.iter().find(|u| u.user_id == "u1").unwrap();
+        let p = &picked[0];
+        assert_eq!(p.user_id, from_all.user_id);
+        assert_eq!(p.platform, from_all.platform);
+        assert_eq!(p.total_comment_count, 2);
+        assert_eq!(p.session_comment_count, from_all.session_comment_count);
+        assert_eq!(p.in_current_session, from_all.in_current_session);
+        assert_eq!(p.last_seen_ms, from_all.last_seen_ms);
+        assert!(p.in_current_session);
+    }
+
+    #[test]
+    fn test_insert_monetization_event_reports_duplicates() {
+        let db = Database::open_in_memory().unwrap();
+        let item = MonetizationItem {
+            id: "m1".to_string(),
+            session_id: "s".to_string(),
+            platform: PlatformKind::YouTube,
+            kind: MonetizationEventKind::SuperChat,
+            user_id: "u1".to_string(),
+            user_name: "U1".to_string(),
+            user_icon_url: String::new(),
+            amount_display: "¥500".to_string(),
+            amount_micros: 500_000_000,
+            currency: "JPY".to_string(),
+            tier_color: "#FFB300".to_string(),
+            message: "hi".to_string(),
+            message_runs: Vec::new(),
+            timestamp_ms: 1,
+            is_checked: false,
+            checked_at_ms: None,
+        };
+        assert!(db.insert_monetization_event(&item).unwrap());
+        assert!(!db.insert_monetization_event(&item).unwrap());
+        assert_eq!(db.list_monetization_events(150).unwrap().len(), 1);
     }
 
     #[test]

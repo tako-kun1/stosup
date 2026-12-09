@@ -516,15 +516,87 @@ class StosupController extends ChangeNotifier {
     }
   }
 
-  Future<void> refreshUsersNow() async {
+  /// ユーザー一覧を全件取得して置き換える
+  Future<void> refreshUsersNow() => _syncUsers(forceFull: true);
+
+  // ユーザー同期は 1 本の Future チェーンで直列化し、応答の到着順の逆転で古い値が上書きしないようにする
+  Future<void> _usersSyncChain = Future<void>.value();
+
+  Future<void> _syncUsers({required bool forceFull}) {
+    final next = _usersSyncChain.then((_) => _syncUsersOnce(forceFull: forceFull));
+    _usersSyncChain = next.catchError((_) {});
+    return next;
+  }
+
+  Future<void> _syncUsersOnce({required bool forceFull}) async {
+    if (_isDisposed) return;
     try {
-      final fetched = await api.listUsers();
+      // 通常は前回以降に変化したユーザーのみを取得（BAN・削除・セッション切替などがあれば Rust 側が全件を返す）
+      final delta = await api.takeUsersDelta(forceFull: forceFull);
       if (_isDisposed) return;
-      users = fetched;
+      if (delta.full) {
+        users = delta.users;
+      } else {
+        if (delta.users.isEmpty) return;
+        users = mergeUsersDelta(users, delta.users);
+      }
       _usersEpoch++;
       _usersDirty = false;
       _notifyTopics(const [StosupTopic.lottery, StosupTopic.users]);
     } catch (_) {}
+  }
+
+  /// UI が保持する支援イベントの最大件数（Rust 側の MONETIZATION_LIST_LIMIT と一致）
+  static const int monetizationListLimit = 150;
+
+  /// 支援イベント 1 件を新しい順の一覧へ追加する（同一 ID は差し替え、上限を超えた古いものは切り捨て）
+  @visibleForTesting
+  static List<MonetizationItem> insertMonetizationItem(
+    List<MonetizationItem> current,
+    MonetizationItem item,
+  ) {
+    final next = current.where((m) => m.id != item.id).toList();
+    var pos = next.indexWhere((m) => m.timestampMs < item.timestampMs);
+    if (pos < 0) pos = next.length;
+    next.insert(pos, item);
+    if (next.length > monetizationListLimit) {
+      next.removeRange(monetizationListLimit, next.length);
+    }
+    return next;
+  }
+
+  /// Rust の list_users と同じ並び（今回の配信の参加者が先頭、その中で最終コメントが新しい順）
+  static int _compareUsersForList(UserRecord a, UserRecord b) {
+    if (a.inCurrentSession != b.inCurrentSession) {
+      return a.inCurrentSession ? -1 : 1;
+    }
+    return b.lastSeenMs.compareTo(a.lastSeenMs);
+  }
+
+  /// 現在のユーザー一覧へ差分（変化したユーザー）を反映する。
+  /// 既存の同一ユーザー（userId + platform）を差し替え、並び順を保ったまま O(n) で合流させる
+  @visibleForTesting
+  static List<UserRecord> mergeUsersDelta(
+    List<UserRecord> current,
+    List<UserRecord> changed,
+  ) {
+    String keyOf(UserRecord u) => '${u.platform.name}\u0001${u.userId}';
+    final changedKeys = {for (final u in changed) keyOf(u)};
+    final sortedChanged = [...changed]..sort(_compareUsersForList);
+    final merged = <UserRecord>[];
+    var i = 0;
+    for (final u in current) {
+      if (changedKeys.contains(keyOf(u))) continue;
+      while (i < sortedChanged.length &&
+          _compareUsersForList(sortedChanged[i], u) <= 0) {
+        merged.add(sortedChanged[i++]);
+      }
+      merged.add(u);
+    }
+    while (i < sortedChanged.length) {
+      merged.add(sortedChanged[i++]);
+    }
+    return merged;
   }
 
   Future<void>? _initFuture;
@@ -983,6 +1055,12 @@ class StosupController extends ChangeNotifier {
           monetizationItems = ev.monetizationItems!;
           _notifyTopics(const [StosupTopic.shell, StosupTopic.superchat]);
         }
+      case AppEventKind.monetizationAdded:
+        final added = ev.monetizationItems;
+        if (added != null && added.isNotEmpty) {
+          monetizationItems = insertMonetizationItem(monetizationItems, added.first);
+          _notifyTopics(const [StosupTopic.shell, StosupTopic.superchat]);
+        }
       case AppEventKind.pollUpdated:
         if (ev.pollState != null) {
           pollState = ev.pollState!;
@@ -1122,9 +1200,11 @@ class StosupController extends ChangeNotifier {
       _usersDirty = true;
       return;
     }
-    _usersRefreshDebounce?.cancel();
-    _usersRefreshDebounce = Timer(const Duration(milliseconds: 400), () async {
-      await refreshUsersNow();
+    // スロットル: 待機中のタイマーがあれば追加予約しない。
+    // （以前の「再予約で延長するデバウンス」では、400ms 未満の間隔でコメントが続く間は一度も更新されなかった）
+    if (_usersRefreshDebounce?.isActive ?? false) return;
+    _usersRefreshDebounce = Timer(const Duration(milliseconds: 400), () {
+      unawaited(_syncUsers(forceFull: false));
     });
   }
 

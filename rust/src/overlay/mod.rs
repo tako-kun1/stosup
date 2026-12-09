@@ -1300,6 +1300,31 @@ impl OverlaySharedState {
         }
     }
 
+    /// 支援イベント 1 件を保持リストの先頭へ追加する（DB からの全件再取得を省略）。
+    /// オーバーレイ側は全件リストで描画するため、購読者がいる場合のみ全件を送信する
+    pub async fn push_monetization(&self, item: MonetizationItem, enabled: bool, max_items: usize) {
+        *self.superchat_enabled.write().await = enabled;
+        let snapshot = {
+            let mut list = self.monetization_items.write().await;
+            list.retain(|m| m.id != item.id);
+            // DB の list_monetization_events と同じ新しい順を保つ（通常は先頭への追加になる）
+            let pos = list
+                .iter()
+                .position(|m| m.timestamp_ms < item.timestamp_ms)
+                .unwrap_or(list.len());
+            list.insert(pos, item);
+            list.truncate(max_items);
+            if self.should_broadcast(OverlayChannel::SuperChat) {
+                Some(list.clone())
+            } else {
+                None
+            }
+        };
+        if let Some(items) = snapshot {
+            self.broadcast(&OverlayMessage::SuperChat { items, enabled });
+        }
+    }
+
     pub async fn update_poll(&self, poll: PollState, enabled: bool) {
         *self.poll_enabled.write().await = enabled;
         if self.should_broadcast(OverlayChannel::Poll) {

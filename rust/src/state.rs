@@ -37,7 +37,7 @@ use crate::models::{
     QueueState, RawIncomingComment, ReleaseNotesInfo, RemoteAccessConfig, RemoteAccessStatus,
     ResolvedYouTubeLive, SavedChannelItem, SetlistSong, SetlistState, SoundPadItem,
     StageArcadeState, StageTimerState, StreamProfile, StreamProfileSummary, StreamSessionSummary,
-    TwitCastingAuthStatus, UiPreferences, UserLotteryRequest, UserRecord, WordCounterConfig,
+    TwitCastingAuthStatus, UiPreferences, UserLotteryRequest, UserRecord, UsersDelta, WordCounterConfig,
 };
 use crate::mods;
 use crate::obs_ws::{ObsIncomingEvent, ObsWsManager};
@@ -144,6 +144,52 @@ pub struct AppRuntime {
     pub stage_arcade: Mutex<StageArcadeState>,
     pub minigame_cooldowns: Mutex<HashMap<String, i64>>,
     pub read_comment_ids: RwLock<HashSet<String>>,
+    /// ユーザー一覧の差分更新用に、前回取得以降に変化したユーザーを記録する
+    pub users_delta: std::sync::Mutex<UsersDeltaTracker>,
+}
+
+/// 差分として個別取得するユーザー数の上限（超えたら全件取得のほうが安いため全件へ切り替える）
+const USERS_DELTA_MAX_KEYS: usize = 300;
+
+/// UI・オーバーレイが保持する支援イベント一覧の最大件数（list_monetization_events(150) と一致させる）
+const MONETIZATION_LIST_LIMIT: usize = 150;
+
+/// ユーザー一覧の変更追跡。コメント由来の変更はユーザー単位で記録し、
+/// BAN・削除・セッション切替など一覧全体に影響する変更は full で全件取得を要求する
+#[derive(Debug, Default)]
+pub struct UsersDeltaTracker {
+    keys: HashSet<(String, PlatformKind)>,
+    full: bool,
+}
+
+impl UsersDeltaTracker {
+    fn mark_user(&mut self, user_id: &str, platform: PlatformKind) {
+        if self.full {
+            return;
+        }
+        if self.keys.len() >= USERS_DELTA_MAX_KEYS {
+            self.mark_full();
+            return;
+        }
+        self.keys.insert((user_id.to_string(), platform));
+    }
+
+    fn mark_full(&mut self) {
+        self.full = true;
+        self.keys.clear();
+    }
+
+    /// 記録を取り出してリセットする。全件取得が必要なら None
+    fn take(&mut self, force_full: bool) -> Option<Vec<(String, PlatformKind)>> {
+        let full = force_full || self.full;
+        self.full = false;
+        let keys = std::mem::take(&mut self.keys);
+        if full {
+            None
+        } else {
+            Some(keys.into_iter().collect())
+        }
+    }
 }
 
 /// Windows ランナー (C++) と共有する `%APPDATA%\Stosup\window_state.ini` の `enabled` フラグを同期する
@@ -407,6 +453,7 @@ pub async fn initialize_runtime(after_update: bool) -> Result<Arc<AppRuntime>> {
         stage_arcade: Mutex::new(initial_stage_arcade),
         minigame_cooldowns: Mutex::new(HashMap::new()),
         read_comment_ids: RwLock::new(HashSet::new()),
+        users_delta: std::sync::Mutex::new(UsersDeltaTracker::default()),
     });
 
     // バックグラウンドコメント処理ループを開始
@@ -786,8 +833,8 @@ impl AppRuntime {
         };
 
         // ユーザー記録が OFF のとき、BAN/メモ/初見判定を必要とする他機能もすべて OFF なら DB 参照すら省略
-        let need_user_meta = (flags.comment_display_enabled && flags.user_memo_display_enabled)
-            || flags.comment_display_enabled
+        // （メモ表示はコメント表示が ON のときのみ意味を持つため comment_display_enabled に包含される）
+        let need_user_meta = flags.comment_display_enabled
             || flags.first_time_counter_enabled
             || flags.word_counter_enabled
             || flags.comment_lottery_enabled
@@ -798,119 +845,138 @@ impl AppRuntime {
         // コメント1件に関わるすべての SQLite 書き込みを単一 SAVEPOINT トランザクションへ集約（WAL 同期回数 3〜6回 -> 1回）
         let (
             user_meta,
-            counters_changed,
             updated_counters,
             first_time_trigger,
             new_all_time_ft,
-            updated_monetization,
+            new_monetization,
         ) = {
             let db = self.db.lock().await;
-            db.in_savepoint("incoming_comment", |db| {
-                let meta = if flags.user_tracking_enabled {
-                    db.record_user_comment_inner(&session_id, &raw)?
-                } else if need_user_meta {
-                    db.get_user_comment_meta(&raw.user_id, raw.platform)?
-                } else {
-                    crate::db::UserCommentMeta {
-                        is_banned: false,
-                        memo: String::new(),
-                        was_unregistered: false,
-                        already_first_time_detected: false,
-                    }
-                };
-                let counters_changed = if let Some(ref wc) = word_counters {
-                    if !wc.is_empty() {
-                        counter::process_counters_for_comment_with_list(
-                            db,
-                            wc,
-                            &raw.user_id,
-                            meta.is_banned,
-                            &raw.message,
-                        )?
+            let (meta, counter_hits, trigger_reason, new_all_time, new_monetization) =
+                db.in_savepoint("incoming_comment", |db| {
+                    let meta = if flags.user_tracking_enabled {
+                        db.record_user_comment_inner(&session_id, &raw)?
+                    } else if need_user_meta {
+                        db.get_user_comment_meta(&raw.user_id, raw.platform)?
                     } else {
-                        false
-                    }
-                } else {
-                    false
-                };
-                let updated_counters = if counters_changed {
-                    Some(db.list_word_counters()?)
-                } else {
-                    None
-                };
+                        crate::db::UserCommentMeta {
+                            is_banned: false,
+                            memo: String::new(),
+                            was_unregistered: false,
+                            already_first_time_detected: false,
+                        }
+                    };
+                    let counter_hits = match word_counters {
+                        Some(ref wc) if !wc.is_empty() => {
+                            counter::process_counters_for_comment_with_list(
+                                db,
+                                wc,
+                                &raw.user_id,
+                                meta.is_banned,
+                                &raw.message,
+                            )?
+                        }
+                        _ => Vec::new(),
+                    };
 
-                // 初見検知（生涯でまだ未検知のユーザーかつ BAN 除外条件を満たす場合）
-                let mut trigger_reason: Option<&'static str> = None;
-                if let Some(ref ft_cfg) = ft_config {
-                    if !meta.already_first_time_detected
-                        && (!ft_cfg.exclude_banned || !meta.is_banned)
-                    {
-                        let kw_matched = ft_cfg.detect_keyword
-                            && ft_cfg.keywords.iter().any(|kw| {
-                                matches_pattern(&raw.message, kw, MatchMode::Contains, false)
-                            });
-                        if kw_matched {
-                            trigger_reason = Some("初見ワード");
-                        } else if ft_cfg.detect_unregistered && meta.was_unregistered {
-                            trigger_reason = Some("未登録ユーザー");
+                    // 初見検知（生涯でまだ未検知のユーザーかつ BAN 除外条件を満たす場合）
+                    let mut trigger_reason: Option<&'static str> = None;
+                    if let Some(ref ft_cfg) = ft_config {
+                        if !meta.already_first_time_detected
+                            && (!ft_cfg.exclude_banned || !meta.is_banned)
+                        {
+                            let kw_matched = ft_cfg.detect_keyword
+                                && ft_cfg.keywords.iter().any(|kw| {
+                                    matches_pattern(&raw.message, kw, MatchMode::Contains, false)
+                                });
+                            if kw_matched {
+                                trigger_reason = Some("初見ワード");
+                            } else if ft_cfg.detect_unregistered && meta.was_unregistered {
+                                trigger_reason = Some("未登録ユーザー");
+                            }
                         }
                     }
-                }
 
-                let new_all_time = if trigger_reason.is_some() {
-                    Some(db.mark_user_first_time_detected(&raw)?)
-                } else {
-                    None
-                };
-
-                // オンエアレポート用の軽量セッションコメント履歴を記録
-                let _ = db.insert_session_comment(&session_id, &raw, trigger_reason.is_some());
-
-                // スーパーチャット / メンバーシップ専用記録
-                let updated_monetization = if flags.superchat_enabled {
-                    if let Some(ev_kind) = raw.event_kind {
-                        let m_item = MonetizationItem {
-                            id: raw.id.clone(),
-                            session_id: session_id.clone(),
-                            platform: raw.platform,
-                            kind: ev_kind,
-                            user_id: raw.user_id.clone(),
-                            user_name: raw.user_name.clone(),
-                            user_icon_url: raw.user_icon_url.clone(),
-                            amount_display: raw
-                                .amount_display
-                                .clone()
-                                .unwrap_or_else(|| "支援イベント".to_string()),
-                            amount_micros: raw.amount_micros,
-                            currency: raw.currency.clone(),
-                            tier_color: raw
-                                .tier_color
-                                .clone()
-                                .unwrap_or_else(|| "#FFB300".to_string()),
-                            message: raw.message.clone(),
-                            message_runs: raw.message_runs.clone(),
-                            timestamp_ms: raw.timestamp_ms,
-                            is_checked: false,
-                            checked_at_ms: None,
-                        };
-                        db.insert_monetization_event(&m_item)?;
-                        Some(db.list_monetization_events(150)?)
+                    let new_all_time = if trigger_reason.is_some() {
+                        Some(db.mark_user_first_time_detected(&raw)?)
                     } else {
                         None
-                    }
+                    };
+
+                    // オンエアレポート用の軽量セッションコメント履歴を記録
+                    let _ = db.insert_session_comment(&session_id, &raw, trigger_reason.is_some());
+
+                    // スーパーチャット / メンバーシップ専用記録（新規挿入時のみ差分通知の対象にする）
+                    let new_monetization = if flags.superchat_enabled {
+                        if let Some(ev_kind) = raw.event_kind {
+                            let m_item = MonetizationItem {
+                                id: raw.id.clone(),
+                                session_id: session_id.clone(),
+                                platform: raw.platform,
+                                kind: ev_kind,
+                                user_id: raw.user_id.clone(),
+                                user_name: raw.user_name.clone(),
+                                user_icon_url: raw.user_icon_url.clone(),
+                                amount_display: raw
+                                    .amount_display
+                                    .clone()
+                                    .unwrap_or_else(|| "支援イベント".to_string()),
+                                amount_micros: raw.amount_micros,
+                                currency: raw.currency.clone(),
+                                tier_color: raw
+                                    .tier_color
+                                    .clone()
+                                    .unwrap_or_else(|| "#FFB300".to_string()),
+                                message: raw.message.clone(),
+                                message_runs: raw.message_runs.clone(),
+                                timestamp_ms: raw.timestamp_ms,
+                                is_checked: false,
+                                checked_at_ms: None,
+                            };
+                            if db.insert_monetization_event(&m_item)? {
+                                Some(m_item)
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+
+                    Ok((
+                        meta,
+                        counter_hits,
+                        trigger_reason,
+                        new_all_time,
+                        new_monetization,
+                    ))
+                })?;
+
+            // カウンターの加算をメモリ上のキャッシュへ反映（COUNT(*) 集計付きの全件再読込を省略）。
+            // DB ロックを保持したまま更新し、カウンター編集系 API（同じく DB ロック内でキャッシュを更新）との競合で
+            // 加算が失われたり二重に数えられたりしないようにする
+            let updated_counters = if counter_hits.is_empty() {
+                None
+            } else {
+                let mut cache = self.cached_word_counters.write().await;
+                let mut next = (**cache).clone();
+                if counter::apply_counter_hits(&mut next, &counter_hits) {
+                    *cache = Arc::new(next.clone());
+                    Some(next)
                 } else {
                     None
-                };
+                }
+            };
+            drop(db);
 
-                Ok((
-                    meta,
-                    counters_changed,
-                    updated_counters,
-                    trigger_reason,
-                    new_all_time,
-                    updated_monetization,
-                ))
-            })?
+            (
+                meta,
+                updated_counters,
+                trigger_reason,
+                new_all_time,
+                new_monetization,
+            )
         };
 
         let is_banned = user_meta.is_banned;
@@ -1038,6 +1104,37 @@ impl AppRuntime {
             None
         };
 
+        // 歌枠セットリストのリクエスト自動取り込み（!req / !リクエスト）
+        let setlist_updated = {
+            let mut sl = self.setlist.lock().await;
+            if stage_tools::try_collect_setlist_request(
+                &mut sl,
+                &item.user_name,
+                is_banned,
+                &item.message,
+                item.timestamp_ms,
+            ) {
+                Some(sl.clone())
+            } else {
+                None
+            }
+        };
+
+        // キュー・セットリストの永続化は DB ロック取得とトランザクションを 1 回にまとめる
+        // （MOD スクリプト / OBS 連動による後続の変更を古い状態で上書きしないよう、それらの評価前に書き込む）
+        if queue_updated.is_some() || setlist_updated.is_some() {
+            let db = self.db.lock().await;
+            let _ = db.in_savepoint("comment_stage_state", |db| {
+                if let Some(ref q_state) = queue_updated {
+                    db.set_queue_state(q_state)?;
+                }
+                if let Some(ref sl_state) = setlist_updated {
+                    db.set_setlist_state(sl_state)?;
+                }
+                Ok(())
+            });
+        }
+
         // 特定ワード反応演出（WordParty）評価
         let media_triggers = if let Some(ref m_rules) = media_rules {
             if !m_rules.is_empty() {
@@ -1064,7 +1161,7 @@ impl AppRuntime {
         };
 
         if flags.user_tracking_enabled {
-            self.emit(AppEvent::users_updated());
+            self.notify_user_commented(&item.user_id, item.platform);
         }
 
         if let Some(ft_state) = updated_ft_state {
@@ -1076,27 +1173,28 @@ impl AppRuntime {
             self.emit(AppEvent::first_time_updated(ft_state));
         }
 
-        if counters_changed {
-            if let Some(counters) = updated_counters {
-                *self.cached_word_counters.write().await = Arc::new(counters.clone());
-                if flags.obs_overlay_enabled {
-                    self.overlay_state.update_counters(counters.clone()).await;
-                }
-                self.emit(AppEvent::counters_updated(counters));
+        if let Some(counters) = updated_counters {
+            if flags.obs_overlay_enabled {
+                self.overlay_state.update_counters(counters.clone()).await;
             }
+            self.emit(AppEvent::counters_updated(counters));
         }
 
         if let Some(cl_state) = lottery_updated {
             self.emit(AppEvent::comment_lottery_updated(cl_state));
         }
 
-        if let Some(m_list) = updated_monetization {
+        if let Some(m_item) = new_monetization {
             if flags.obs_overlay_enabled {
                 self.overlay_state
-                    .update_monetization(m_list.clone(), flags.superchat_enabled)
+                    .push_monetization(
+                        m_item.clone(),
+                        flags.superchat_enabled,
+                        MONETIZATION_LIST_LIMIT,
+                    )
                     .await;
             }
-            self.emit(AppEvent::monetization_updated(m_list));
+            self.emit(AppEvent::monetization_added(m_item));
         }
 
         if let Some(p_state) = poll_updated {
@@ -1109,16 +1207,19 @@ impl AppRuntime {
         }
 
         if let Some(q_state) = queue_updated {
-            {
-                let db = self.db.lock().await;
-                let _ = db.set_queue_state(&q_state);
-            }
             if flags.obs_overlay_enabled {
                 self.overlay_state
                     .update_queue(q_state.clone(), flags.queue_enabled)
                     .await;
             }
             self.emit(AppEvent::queue_updated(q_state));
+        }
+
+        if let Some(sl_state) = setlist_updated {
+            if flags.obs_overlay_enabled {
+                self.overlay_state.update_setlist(sl_state.clone()).await;
+            }
+            self.emit(AppEvent::setlist_updated(sl_state));
         }
 
         for trig in media_triggers {
@@ -1156,32 +1257,6 @@ impl AppRuntime {
                 }
                 self.emit(AppEvent::stage_timer_updated(t_state));
             }
-        }
-
-        // 歌枠セットリストのリクエスト自動取り込み（!req / !リクエスト）
-        let setlist_updated = {
-            let mut sl = self.setlist.lock().await;
-            if stage_tools::try_collect_setlist_request(
-                &mut sl,
-                &item.user_name,
-                is_banned,
-                &item.message,
-                item.timestamp_ms,
-            ) {
-                Some(sl.clone())
-            } else {
-                None
-            }
-        };
-        if let Some(sl_state) = setlist_updated {
-            {
-                let db = self.db.lock().await;
-                let _ = db.set_setlist_state(&sl_state);
-            }
-            if flags.obs_overlay_enabled {
-                self.overlay_state.update_setlist(sl_state.clone()).await;
-            }
-            self.emit(AppEvent::setlist_updated(sl_state));
         }
 
         // チャットミニゲーム（!おみくじ / !ダイス / !じゃんけん）自動判定
@@ -1361,7 +1436,7 @@ impl AppRuntime {
             .update_first_time(ft_snapshot.clone(), ft_enabled)
             .await;
         self.emit(AppEvent::first_time_updated(ft_snapshot));
-        self.emit(AppEvent::users_updated());
+        self.notify_users_changed();
         self.list_users().await
     }
 
@@ -1383,7 +1458,7 @@ impl AppRuntime {
             .update_first_time(ft_snapshot.clone(), ft_enabled)
             .await;
         self.emit(AppEvent::first_time_updated(ft_snapshot));
-        self.emit(AppEvent::users_updated());
+        self.notify_users_changed();
         self.list_users().await
     }
 
@@ -1780,7 +1855,7 @@ impl AppRuntime {
                 self.emit(AppEvent::connection_changed(dto.clone()));
                 self.emit_active_connections().await;
                 self.emit(AppEvent::connection_history_updated());
-                self.emit(AppEvent::users_updated());
+                self.notify_users_changed();
                 Ok(dto)
             }
             Err(e) => {
@@ -1921,7 +1996,7 @@ impl AppRuntime {
                 self.emit(AppEvent::connection_changed(dto.clone()));
                 self.emit_active_connections().await;
                 self.emit(AppEvent::connection_history_updated());
-                self.emit(AppEvent::users_updated());
+                self.notify_users_changed();
                 Ok(dto)
             }
             Err(e) => {
@@ -2062,7 +2137,7 @@ impl AppRuntime {
                 self.emit(AppEvent::connection_changed(dto.clone()));
                 self.emit_active_connections().await;
                 self.emit(AppEvent::connection_history_updated());
-                self.emit(AppEvent::users_updated());
+                self.notify_users_changed();
                 Ok(dto)
             }
             Err(e) => {
@@ -2232,7 +2307,7 @@ impl AppRuntime {
                 self.emit(AppEvent::connection_changed(dto.clone()));
                 self.emit_active_connections().await;
                 self.emit(AppEvent::connection_history_updated());
-                self.emit(AppEvent::users_updated());
+                self.notify_users_changed();
                 Ok(dto)
             }
             Err(e) => {
@@ -2316,7 +2391,7 @@ impl AppRuntime {
             .await;
         self.emit(AppEvent::connection_changed(dto.clone()));
         self.emit_active_connections().await;
-        self.emit(AppEvent::users_updated());
+        self.notify_users_changed();
         Ok(dto)
     }
 
@@ -2930,6 +3005,49 @@ impl AppRuntime {
         db.list_users(if sid.is_empty() { None } else { Some(&sid) })
     }
 
+    /// ユーザー一覧が全体的に変わった（BAN・削除・メモ・セッション切替など）ことを通知する。
+    /// 次回の差分取得は全件取得になる
+    pub fn notify_users_changed(&self) {
+        if let Ok(mut t) = self.users_delta.lock() {
+            t.mark_full();
+        }
+        self.emit(AppEvent::users_updated());
+    }
+
+    /// コメント受信で特定ユーザーの記録が変わったことを通知する（差分取得の対象に加える）
+    fn notify_user_commented(&self, user_id: &str, platform: PlatformKind) {
+        if let Ok(mut t) = self.users_delta.lock() {
+            t.mark_user(user_id, platform);
+        }
+        self.emit(AppEvent::users_updated());
+    }
+
+    /// 前回取得以降に変化したユーザーのみを返す（force_full または全体変更があった場合は全件）。
+    /// 追跡状態は DB 参照前にリセットするため、取得中に届いた変更は次回の差分に必ず含まれる
+    pub async fn take_users_delta(&self, force_full: bool) -> Result<UsersDelta> {
+        let keys = match self.users_delta.lock() {
+            Ok(mut t) => t.take(force_full),
+            Err(_) => None,
+        };
+        let sid = self.connection_state.read().await.session_id.clone();
+        let sid_opt = if sid.is_empty() { None } else { Some(sid.as_str()) };
+        let db = self.db.lock().await;
+        match keys {
+            None => Ok(UsersDelta {
+                full: true,
+                users: db.list_users(sid_opt)?,
+            }),
+            Some(keys) => Ok(UsersDelta {
+                full: false,
+                users: if keys.is_empty() {
+                    Vec::new()
+                } else {
+                    db.get_users_by_keys(sid_opt, &keys)?
+                },
+            }),
+        }
+    }
+
     pub async fn count_users(&self) -> Result<usize> {
         let db = self.db.lock().await;
         db.count_users()
@@ -2986,9 +3104,11 @@ impl AppRuntime {
         let list = {
             let db = self.db.lock().await;
             db.upsert_word_counter(&counter)?;
-            db.list_word_counters()?
+            let list = db.list_word_counters()?;
+            // コメント処理側の加算反映と順序を揃えるため、DB ロック保持中にキャッシュを更新する
+            *self.cached_word_counters.write().await = Arc::new(list.clone());
+            list
         };
-        *self.cached_word_counters.write().await = Arc::new(list.clone());
         self.sync_counters_to_overlay_and_clients(list.clone())
             .await;
         Ok(list)
@@ -2998,9 +3118,11 @@ impl AppRuntime {
         let list = {
             let db = self.db.lock().await;
             db.delete_word_counter(id)?;
-            db.list_word_counters()?
+            let list = db.list_word_counters()?;
+            // コメント処理側の加算反映と順序を揃えるため、DB ロック保持中にキャッシュを更新する
+            *self.cached_word_counters.write().await = Arc::new(list.clone());
+            list
         };
-        *self.cached_word_counters.write().await = Arc::new(list.clone());
         self.sync_counters_to_overlay_and_clients(list.clone())
             .await;
         Ok(list)
@@ -3010,9 +3132,11 @@ impl AppRuntime {
         let list = {
             let db = self.db.lock().await;
             db.reset_word_counter(id)?;
-            db.list_word_counters()?
+            let list = db.list_word_counters()?;
+            // コメント処理側の加算反映と順序を揃えるため、DB ロック保持中にキャッシュを更新する
+            *self.cached_word_counters.write().await = Arc::new(list.clone());
+            list
         };
-        *self.cached_word_counters.write().await = Arc::new(list.clone());
         self.sync_counters_to_overlay_and_clients(list.clone())
             .await;
         Ok(list)
@@ -3026,9 +3150,11 @@ impl AppRuntime {
         let list = {
             let db = self.db.lock().await;
             db.adjust_word_counter(id, delta)?;
-            db.list_word_counters()?
+            let list = db.list_word_counters()?;
+            // コメント処理側の加算反映と順序を揃えるため、DB ロック保持中にキャッシュを更新する
+            *self.cached_word_counters.write().await = Arc::new(list.clone());
+            list
         };
-        *self.cached_word_counters.write().await = Arc::new(list.clone());
         self.sync_counters_to_overlay_and_clients(list.clone())
             .await;
         Ok(list)
@@ -4383,7 +4509,7 @@ impl AppRuntime {
         self.emit(AppEvent::poll_updated(poll_snapshot));
         self.emit(AppEvent::monetization_updated(mon_items));
         self.emit(AppEvent::queue_updated(q_state));
-        self.emit(AppEvent::users_updated());
+        self.notify_users_changed();
         if let Ok(profs) = self.list_stream_profiles().await {
             self.emit(AppEvent::profiles_updated(profs));
         }
@@ -6179,6 +6305,45 @@ mod state_v062_tests {
         drop(decision); // 接続失敗で判定されないまま破棄
         tokio::time::sleep(std::time::Duration::from_millis(30)).await;
         assert!(out_rx.recv().await.is_none());
+    }
+
+    #[test]
+    fn test_users_delta_tracker_keys_full_and_overflow() {
+        let mut t = UsersDeltaTracker::default();
+        // 何も変化がなければ空の差分
+        assert_eq!(t.take(false), Some(Vec::new()));
+
+        t.mark_user("u1", PlatformKind::YouTube);
+        t.mark_user("u1", PlatformKind::YouTube);
+        t.mark_user("u1", PlatformKind::Twitch);
+        let mut keys = t.take(false).unwrap();
+        keys.sort_by(|a, b| a.1.as_str().cmp(b.1.as_str()));
+        assert_eq!(
+            keys,
+            vec![
+                ("u1".to_string(), PlatformKind::Twitch),
+                ("u1".to_string(), PlatformKind::YouTube),
+            ]
+        );
+        // 取り出し後はリセットされる
+        assert_eq!(t.take(false), Some(Vec::new()));
+
+        // 全体変更は全件取得（None）になり、その後のユーザー単位の記録は無視される
+        t.mark_full();
+        t.mark_user("u2", PlatformKind::YouTube);
+        assert_eq!(t.take(false), None);
+        assert_eq!(t.take(false), Some(Vec::new()));
+
+        // force_full は記録を破棄して全件
+        t.mark_user("u3", PlatformKind::YouTube);
+        assert_eq!(t.take(true), None);
+        assert_eq!(t.take(false), Some(Vec::new()));
+
+        // 上限を超えると全件取得へ切り替わる
+        for i in 0..=USERS_DELTA_MAX_KEYS {
+            t.mark_user(&format!("u{}", i), PlatformKind::YouTube);
+        }
+        assert_eq!(t.take(false), None);
     }
 
     #[test]

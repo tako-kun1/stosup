@@ -245,7 +245,7 @@ mod tests {
         assert!(s1.markdown_body.contains("THIRD_PARTY_LICENSES.txt"));
         assert!(s1.markdown_body.contains("リアクションステージ"));
         assert!(!s1.markdown_body.contains("WordParty"));
-        assert_eq!(s1.revision_label, "v1.3 (2026-12-07)");
+        assert_eq!(s1.revision_label, "v1.4 (2026-12-09)");
 
         // 2. 同意を記録すると通常起動可能になる
         record_license_acceptance(&db, &s1.content_hash, &s1.revision_label).unwrap();

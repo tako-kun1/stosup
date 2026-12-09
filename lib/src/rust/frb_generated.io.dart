@@ -775,6 +775,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   UserRecord dco_decode_user_record(dynamic raw);
 
   @protected
+  UsersDelta dco_decode_users_delta(dynamic raw);
+
+  @protected
   WordCounterConfig dco_decode_word_counter_config(dynamic raw);
 
   @protected
@@ -1761,6 +1764,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   UserRecord sse_decode_user_record(SseDeserializer deserializer);
+
+  @protected
+  UsersDelta sse_decode_users_delta(SseDeserializer deserializer);
 
   @protected
   WordCounterConfig sse_decode_word_counter_config(
@@ -3010,6 +3016,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_user_record(UserRecord self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_users_delta(UsersDelta self, SseSerializer serializer);
 
   @protected
   void sse_encode_word_counter_config(

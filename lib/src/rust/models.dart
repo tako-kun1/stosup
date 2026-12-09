@@ -228,6 +228,9 @@ enum AppEventKind {
   commentLotteryUpdated,
   lotteryDrawn,
   monetizationUpdated,
+
+  /// 支援イベント 1 件の追加（monetization_items に 1 件のみ格納・受信側で先頭へ追加する差分通知）
+  monetizationAdded,
   pollUpdated,
   pickedCommentUpdated,
   queueUpdated,
@@ -4606,6 +4609,26 @@ class UserRecord {
           firstSeenMs == other.firstSeenMs &&
           lastSeenMs == other.lastSeenMs &&
           inCurrentSession == other.inCurrentSession;
+}
+
+/// ユーザー一覧の差分取得結果。full=true のとき users は全件（置き換え）、
+/// false のとき users は前回取得以降に変化したユーザーのみ（user_id + platform で差し替え）
+class UsersDelta {
+  final bool full;
+  final List<UserRecord> users;
+
+  const UsersDelta({required this.full, required this.users});
+
+  @override
+  int get hashCode => full.hashCode ^ users.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is UsersDelta &&
+          runtimeType == other.runtimeType &&
+          full == other.full &&
+          users == other.users;
 }
 
 /// 特定ワードカウンターの設定と現在カウント

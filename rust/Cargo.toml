@@ -1,6 +1,6 @@
 [package]
 name = "stosup_core"
-version = "0.6.4"
+version = "0.6.5"
 edition = "2021"
 description = "Core backend engine for Stosup streaming assistant software"
 

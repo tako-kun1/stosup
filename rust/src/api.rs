@@ -331,6 +331,16 @@ pub async fn list_users() -> Result<Vec<UserRecord>, String> {
     runtime.list_users().await.map_err(|e| e.to_string())
 }
 
+/// ユーザー一覧の差分取得。force_full=false なら前回取得以降に変化したユーザーのみ
+/// （一覧全体に影響する変更があった場合は full=true で全件）を返す
+pub async fn take_users_delta(force_full: bool) -> Result<UsersDelta, String> {
+    let runtime = get_runtime().map_err(|e| e.to_string())?;
+    runtime
+        .take_users_delta(force_full)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 pub async fn set_user_ban(
     user_id: String,
     platform: PlatformKind,
@@ -382,7 +392,7 @@ pub async fn set_user_ban(
             }
         }
     }
-    runtime.emit(AppEvent::users_updated());
+    runtime.notify_users_changed();
     runtime.list_users().await.map_err(|e| e.to_string())
 }
 
@@ -400,7 +410,7 @@ pub async fn set_user_memo(
     runtime
         .refresh_memo_in_recent_comments(&user_id, &memo)
         .await;
-    runtime.emit(AppEvent::users_updated());
+    runtime.notify_users_changed();
     runtime.list_users().await.map_err(|e| e.to_string())
 }
 

@@ -156,6 +156,11 @@ Future<List<WordCounterConfig>> adjustWordCounter({
 Future<List<UserRecord>> listUsers() =>
     RustLib.instance.api.crateApiListUsers();
 
+/// ユーザー一覧の差分取得。force_full=false なら前回取得以降に変化したユーザーのみ
+/// （一覧全体に影響する変更があった場合は full=true で全件）を返す
+Future<UsersDelta> takeUsersDelta({required bool forceFull}) =>
+    RustLib.instance.api.crateApiTakeUsersDelta(forceFull: forceFull);
+
 Future<List<UserRecord>> setUserBan({
   required String userId,
   required PlatformKind platform,

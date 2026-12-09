@@ -901,6 +901,14 @@ pub struct WordCounterConfig {
     pub unique_user_count: u64,
 }
 
+/// ユーザー一覧の差分取得結果。full=true のとき users は全件（置き換え）、
+/// false のとき users は前回取得以降に変化したユーザーのみ（user_id + platform で差し替え）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UsersDelta {
+    pub full: bool,
+    pub users: Vec<UserRecord>,
+}
+
 /// コメントに参加したユーザー情報
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UserRecord {
@@ -2126,6 +2134,8 @@ pub enum AppEventKind {
     CommentLotteryUpdated,
     LotteryDrawn,
     MonetizationUpdated,
+    /// 支援イベント 1 件の追加（monetization_items に 1 件のみ格納・受信側で先頭へ追加する差分通知）
+    MonetizationAdded,
     PollUpdated,
     PickedCommentUpdated,
     QueueUpdated,
@@ -2278,6 +2288,13 @@ impl AppEvent {
     pub fn monetization_updated(items: Vec<MonetizationItem>) -> Self {
         let mut e = Self::empty(AppEventKind::MonetizationUpdated);
         e.monetization_items = Some(items);
+        e
+    }
+
+    /// 支援イベント 1 件のみを差分通知する（150 件の全件再送を回避）
+    pub fn monetization_added(item: MonetizationItem) -> Self {
+        let mut e = Self::empty(AppEventKind::MonetizationAdded);
+        e.monetization_items = Some(vec![item]);
         e
     }
 
